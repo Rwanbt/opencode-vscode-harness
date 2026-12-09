@@ -1,0 +1,84 @@
+import * as esbuild from 'esbuild';
+import { cp, mkdir, rm } from 'node:fs/promises';
+import { existsSync } from 'node:fs';
+
+const production = process.argv.includes('--production');
+const watch = process.argv.includes('--watch');
+const testsOnly = process.argv.includes('--tests');
+
+/**
+ * Copies media assets served by the webview through `webview.asWebviewUri`.
+ * They must live in `dist/media` because the extension entry point is `dist/extension.js`.
+ */
+async function copyMedia() {
+  await mkdir('dist', { recursive: true });
+  if (existsSync('media')) {
+    await cp('media', 'dist/media', { recursive: true });
+  }
+}
+
+/** @type {import('esbuild').BuildOptions} */
+const extensionConfig = {
+  entryPoints: ['src/extension.ts'],
+  bundle: true,
+  format: 'cjs',
+  platform: 'node',
+  target: 'node20',
+  outfile: 'dist/extension.js',
+  external: ['vscode'],
+  sourcemap: !production,
+  minify: production,
+  logLevel: 'info',
+};
+
+/** @type {import('esbuild').BuildOptions} */
+const webviewConfig = {
+  entryPoints: ['src/webview/main.ts'],
+  bundle: true,
+  format: 'iife',
+  platform: 'browser',
+  target: 'es2022',
+  outfile: 'dist/media/webview.js',
+  sourcemap: !production,
+  minify: production,
+  logLevel: 'info',
+};
+
+/** @type {import('esbuild').BuildOptions} */
+const testConfig = {
+  entryPoints: ['src/core/opencodeClient.test.ts', 'src/core/eventReducer.test.ts', 'src/core/markdown.test.ts', 'src/core/desktopDiscovery.test.ts'],
+  bundle: true,
+  format: 'cjs',
+  platform: 'node',
+  target: 'node20',
+  outdir: 'dist-test',
+  outExtension: { '.js': '.cjs' },
+  external: ['vscode'],
+  sourcemap: 'inline',
+  logLevel: 'info',
+};
+
+async function main() {
+  if (testsOnly) {
+    await rm('dist-test', { recursive: true, force: true });
+    await esbuild.build(testConfig);
+    return;
+  }
+
+  await rm('dist', { recursive: true, force: true });
+  await copyMedia();
+
+  if (watch) {
+    const contexts = await Promise.all([esbuild.context(extensionConfig), esbuild.context(webviewConfig)]);
+    await Promise.all(contexts.map((ctx) => ctx.watch()));
+    console.log('[esbuild] watching…');
+    return;
+  }
+
+  await Promise.all([esbuild.build(extensionConfig), esbuild.build(webviewConfig)]);
+}
+
+main().catch((error) => {
+  console.error(error);
+  process.exit(1);
+});

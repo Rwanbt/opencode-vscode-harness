@@ -1,0 +1,306 @@
+{
+  "name": "opencode-harness",
+  "displayName": "OpenCode",
+  "description": "OpenCode agent harness in VS Code: right-side chat sidebar, Copilot Chat participant and (experimental) agent-session integration, backed by the OpenCode Desktop v2 server.",
+  "version": "0.1.0",
+  "publisher": "rwanbt",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Rwanbt/opencode-vscode-harness.git"
+  },
+  "homepage": "https://github.com/Rwanbt/opencode-vscode-harness#readme",
+  "bugs": {
+    "url": "https://github.com/Rwanbt/opencode-vscode-harness/issues"
+  },
+  "engines": {
+    "vscode": "^1.94.0"
+  },
+  "categories": [
+    "AI",
+    "Chat",
+    "Programming Languages"
+  ],
+  "keywords": [
+    "opencode",
+    "ai",
+    "agent",
+    "chat",
+    "copilot"
+  ],
+  "icon": "media/icon.png",
+  "main": "./dist/extension.js",
+  "activationEvents": [
+    "onStartupFinished"
+  ],
+  "extensionDependencies": [],
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": "limited",
+      "description": "The agent runs shell commands and edits files, so only trusted workspaces are supported.",
+      "restrictedConfigurations": [
+        "opencode.binaryPath",
+        "opencode.serverUrl"
+      ]
+    },
+    "virtualWorkspaces": false
+  },
+  "contributes": {
+    "viewsContainers": {
+      "secondarySidebar": [
+        {
+          "id": "opencodeSecondary",
+          "title": "OpenCode",
+          "icon": "media/icon.svg",
+          "when": "!opencode.noSecondarySidebar"
+        }
+      ],
+      "activitybar": [
+        {
+          "id": "opencodeActivityBar",
+          "title": "OpenCode",
+          "icon": "media/icon.svg",
+          "when": "opencode.noSecondarySidebar"
+        }
+      ]
+    },
+    "views": {
+      "opencodeSecondary": [
+        {
+          "type": "webview",
+          "id": "opencode.chatView",
+          "name": "OpenCode",
+          "icon": "media/icon.svg"
+        }
+      ],
+      "opencodeActivityBar": [
+        {
+          "type": "webview",
+          "id": "opencode.chatView",
+          "name": "OpenCode",
+          "icon": "media/icon.svg"
+        }
+      ]
+    },
+    "commands": [
+      {
+        "command": "opencode.newSession",
+        "title": "New Session",
+        "category": "OpenCode",
+        "icon": "$(add)"
+      },
+      {
+        "command": "opencode.focus",
+        "title": "Focus Chat",
+        "category": "OpenCode",
+        "icon": "$(comment-discussion)"
+      },
+      {
+        "command": "opencode.addSelection",
+        "title": "Add Selection to OpenCode Context",
+        "category": "OpenCode"
+      },
+      {
+        "command": "opencode.restartServer",
+        "title": "Restart Server",
+        "category": "OpenCode",
+        "icon": "$(debug-restart)"
+      },
+      {
+        "command": "opencode.openInDesktop",
+        "title": "Open in Desktop",
+        "category": "OpenCode",
+        "icon": "$(link-external)"
+      },
+      {
+        "command": "opencode.showLogs",
+        "title": "Show Logs",
+        "category": "OpenCode"
+      },
+      {
+        "command": "opencode.selectModel",
+        "title": "Select Model",
+        "category": "OpenCode"
+      },
+      {
+        "command": "opencode.selectAgent",
+        "title": "Select Agent",
+        "category": "OpenCode"
+      }
+    ],
+    "menus": {
+      "editor/context": [
+        {
+          "command": "opencode.addSelection",
+          "when": "editorHasSelection",
+          "group": "opencode@1"
+        }
+      ],
+      "view/title": [
+        {
+          "command": "opencode.newSession",
+          "when": "view == opencode.chatView",
+          "group": "navigation@1"
+        },
+        {
+          "command": "opencode.restartServer",
+          "when": "view == opencode.chatView",
+          "group": "navigation@2"
+        }
+      ],
+      "commandPalette": [
+        {
+          "command": "opencode.addSelection",
+          "when": "editorTextFocus"
+        }
+      ]
+    },
+    "chatParticipants": [
+      {
+        "id": "opencode.agent",
+        "name": "opencode",
+        "fullName": "OpenCode Agent",
+        "description": "Delegate the request to an OpenCode agent session",
+        "isSticky": true,
+        "commands": [
+          {
+            "name": "new",
+            "description": "Start a fresh OpenCode session for this chat thread"
+          },
+          {
+            "name": "plan",
+            "description": "Run the next request with the OpenCode plan agent (read-only)"
+          },
+          {
+            "name": "build",
+            "description": "Run the next request with the OpenCode build agent"
+          }
+        ]
+      }
+    ],
+    "chatSessions": [
+      {
+        "type": "opencode",
+        "name": "opencode",
+        "displayName": "OpenCode",
+        "description": "OpenCode agent harness",
+        "icon": "$(terminal)",
+        "when": "config.opencode.experimental.agentSessions"
+      }
+    ],
+    "configuration": {
+      "title": "OpenCode",
+      "properties": {
+        "opencode.binaryPath": {
+          "type": "string",
+          "default": "",
+          "markdownDescription": "Path to the `opencode` CLI used as a last-resort server. Leave empty to auto-detect. Ignored when the OpenCode Desktop server is discovered or `#opencode.serverUrl#` is set."
+        },
+        "opencode.serverUrl": {
+          "type": "string",
+          "default": "",
+          "markdownDescription": "Reuse an already running OpenCode server (for example `http://127.0.0.1:4096`). Leave empty to auto-discover the OpenCode Desktop service, then fall back to spawning a server."
+        },
+        "opencode.serverPassword": {
+          "type": "string",
+          "default": "",
+          "markdownDescription": "Password for `#opencode.serverUrl#` (HTTP basic auth, user `opencode`). Not needed when the URL points at the OpenCode Desktop service, whose password is read from the desktop state file."
+        },
+        "opencode.serverLocation": {
+          "type": "string",
+          "enum": [
+            "auto",
+            "desktop",
+            "binary",
+            "none"
+          ],
+          "default": "auto",
+          "enumDescriptions": [
+            "Prefer the OpenCode Desktop service, then spawn a server.",
+            "Only use the OpenCode Desktop service (app or its bundled CLI).",
+            "Spawn `opencode serve` from `#opencode.binaryPath#`.",
+            "Never start a server; only connect to `#opencode.serverUrl#`."
+          ],
+          "description": "How the extension obtains an OpenCode server."
+        },
+        "opencode.desktopCliPath": {
+          "type": "string",
+          "default": "",
+          "markdownDescription": "Path to the `opencode-cli` bundled with OpenCode Desktop. Leave empty to auto-detect under `~/.config/ai.opencode.desktop/cli/`."
+        },
+        "opencode.desktopBinaryPath": {
+          "type": "string",
+          "default": "",
+          "markdownDescription": "Path to the OpenCode Desktop executable, used by the *Open in Desktop* command. Leave empty to auto-detect (e.g. `~/.local/bin/opencode-desktop`, `/opt/OpenCode`)."
+        },
+        "opencode.model": {
+          "type": "string",
+          "default": "",
+          "markdownDescription": "Default model as `provider/model` (e.g. `opencode-go/deepseek-v4.1-flash`). Leave empty to use the server default."
+        },
+        "opencode.agent": {
+          "type": "string",
+          "enum": [
+            "build",
+            "plan"
+          ],
+          "default": "build",
+          "description": "Default agent for new sessions."
+        },
+        "opencode.autoApprove": {
+          "type": "string",
+          "enum": [
+            "reject",
+            "once",
+            "always"
+          ],
+          "default": "reject",
+          "markdownDescription": "How tool permission requests coming from the server are answered. `once` approves a single call, `always` grants the request, `reject` denies it. Only applies when the server itself asks for a decision."
+        },
+        "opencode.noSecondarySidebar": {
+          "type": "boolean",
+          "default": false,
+          "description": "Move the OpenCode chat view from the secondary sidebar to the activity bar."
+        },
+        "opencode.experimental.agentSessions": {
+          "type": "boolean",
+          "default": false,
+          "markdownDescription": "**Experimental.** Register the OpenCode agent-session provider (`chatSessionsProvider` proposed API) so OpenCode sessions appear in the agent-session panel. Requires enabling the proposed API for `rwanbt.opencode-harness` in `~/.vscode/argv.json` and a VS Code reload."
+        },
+        "opencode.multiRootStrategy": {
+          "type": "string",
+          "enum": [
+            "firstFolder",
+            "workspaceFile",
+            "pick"
+          ],
+          "default": "firstFolder",
+          "description": "Directory used as the OpenCode server working directory in multi-root workspaces."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "vscode:prepublish": "pnpm run build:prod",
+    "build": "node esbuild.mjs",
+    "build:prod": "node esbuild.mjs --production",
+    "watch": "node esbuild.mjs --watch",
+    "typecheck": "tsc --noEmit",
+    "lint": "eslint src",
+    "test:unit": "node esbuild.mjs --tests && node --test dist-test/*.test.cjs",
+    "pretest": "pnpm run build && pnpm run test:unit",
+    "test:integration": "node ./test-runner/runTests.mjs",
+    "test": "pnpm run pretest && pnpm run test:integration",
+    "package": "vsce package --no-dependencies --allow-missing-repository",
+    "clean": "rm -rf dist out dist-test *.vsix"
+  },
+  "devDependencies": {
+    "@types/mocha": "^10.0.10",
+    "@types/node": "^20.17.0",
+    "@types/vscode": "^1.94.0",
+    "@vscode/test-electron": "^2.4.1",
+    "@vscode/vsce": "^3.2.1",
+    "esbuild": "^0.24.0",
+    "typescript": "^5.7.2"
+  }
+}

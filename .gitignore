@@ -1,0 +1,12 @@
+node_modules/
+dist/
+dist-test/
+out/
+*.vsix
+.vscode-test/
+.vscode-test-web/
+coverage/
+*.log
+.DS_Store
+.env
+*.tsbuildinfo
