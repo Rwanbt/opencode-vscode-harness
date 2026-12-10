@@ -1,6 +1,6 @@
 /** Quota ring + floating quota panel (reproduces dsh-model-quota-panel). */
 import { countdown, el, ringSvg } from './dom';
-import { footerItem, openCustom, popOwner } from './overlay';
+import { footerItem, hoverOpen, openCustom, popOwner } from './overlay';
 import { post, store } from './store';
 import { meterPercentOf, pickQuotaProvider, type QuotaProvider } from './protocolQuota';
 
@@ -12,9 +12,9 @@ let manage: () => void = () => undefined;
 export function initQuota(ring: HTMLButtonElement, openProviders: () => void): void {
   ringEl = ring;
   manage = openProviders;
-  ring.addEventListener('click', () => {
-    openCustom(ring, renderPanel, { width: 264, alignRight: true, above: false, cls: 'quota-popover' });
-  });
+  const openPanel = (): void => openCustom(ring, renderPanel, { width: 264, alignRight: true, above: false, cls: 'quota-popover' });
+  ring.addEventListener('click', () => { if (popOwner() !== ring) openPanel(); });
+  hoverOpen(ring, openPanel);
   setInterval(() => { if (popOwner() === ring) refreshPanel(); }, 30_000);
 }
 

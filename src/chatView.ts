@@ -87,6 +87,13 @@ export interface SharedState {
  */
 export class ChatViewProvider implements vscode.WebviewViewProvider {
   public static readonly viewType = 'opencode.chatView';
+  /**
+   * The activity-bar container is a fallback for VS Code builds without a
+   * secondary sidebar. It needs its OWN view id: VS Code refuses two views
+   * with the same id ("Cannot register multiple views with same id
+   * opencode.chatView"), so the fallback is a separate provider instance.
+   */
+  public static readonly fallbackViewType = 'opencode.chatViewFallback';
 
   private view: vscode.WebviewView | undefined;
   private queue: HostToWebview[] = [];
@@ -154,6 +161,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
     private readonly extensionUri: vscode.Uri,
     private readonly shared: SharedState,
     private readonly log: vscode.OutputChannel,
+    public readonly viewId: string = ChatViewProvider.viewType,
   ) {
     this.subscriptions.push(shared.onDidChangeSession((id) => void this.switchSession(id)));
     this.usageLimits = new UsageLimitsStore({
@@ -226,7 +234,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
   }
 
   reveal(): void {
-    void vscode.commands.executeCommand('opencode.chatView.focus');
+    void vscode.commands.executeCommand(`${this.viewId}.focus`);
   }
 
   /** Server connection changed: drop the event stream so it reconnects. */

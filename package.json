@@ -1,7 +1,7 @@
 {
   "name": "opencode-harness",
-  "displayName": "OpenCode",
-  "description": "OpenCode agent harness in VS Code: right-side chat sidebar, Copilot Chat participant and (experimental) agent-session integration, backed by the OpenCode Desktop v2 server.",
+  "displayName": "OpenCode V2",
+  "description": "OpenCode V2 agent harness in VS Code: right-side chat sidebar, Copilot Chat participant and (experimental) agent-session integration, backed by the OpenCode Desktop v2 server.",
   "version": "0.1.0",
   "publisher": "rwanbt",
   "license": "MIT",
@@ -53,7 +53,7 @@
       "secondarySidebar": [
         {
           "id": "opencodeSecondary",
-          "title": "OpenCode",
+          "title": "OpenCode V2",
           "icon": "media/icon.svg",
           "when": "!opencode.noSecondarySidebar"
         }
@@ -61,7 +61,7 @@
       "activitybar": [
         {
           "id": "opencodeActivityBar",
-          "title": "OpenCode",
+          "title": "OpenCode V2",
           "icon": "media/icon.svg",
           "when": "opencode.noSecondarySidebar"
         }
@@ -72,15 +72,15 @@
         {
           "type": "webview",
           "id": "opencode.chatView",
-          "name": "OpenCode",
+          "name": "OpenCode V2",
           "icon": "media/icon.svg"
         }
       ],
       "opencodeActivityBar": [
         {
           "type": "webview",
-          "id": "opencode.chatView",
-          "name": "OpenCode",
+          "id": "opencode.chatViewFallback",
+          "name": "OpenCode V2",
           "icon": "media/icon.svg"
         }
       ]
@@ -154,12 +154,12 @@
       "view/title": [
         {
           "command": "opencode.newSession",
-          "when": "view == opencode.chatView",
+          "when": "view == opencode.chatView || view == opencode.chatViewFallback",
           "group": "navigation@1"
         },
         {
           "command": "opencode.restartServer",
-          "when": "view == opencode.chatView",
+          "when": "view == opencode.chatView || view == opencode.chatViewFallback",
           "group": "navigation@2"
         }
       ],
@@ -197,14 +197,14 @@
       {
         "type": "opencode",
         "name": "opencode",
-        "displayName": "OpenCode",
+        "displayName": "OpenCode V2",
         "description": "OpenCode agent harness",
         "icon": "media/icon.svg",
         "when": "config.opencode.experimental.agentSessions"
       }
     ],
     "configuration": {
-      "title": "OpenCode",
+      "title": "OpenCode V2",
       "properties": {
         "opencode.binaryPath": {
           "type": "string",

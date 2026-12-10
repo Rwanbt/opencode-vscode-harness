@@ -6,6 +6,8 @@ import { activeSheet, closePopover, nav, openList, popOwner, refreshSheet, type 
 import { openProviders } from './providers';
 import { initQuota, renderQuotaRing } from './quota';
 import { initMobile, setTunnel } from './mobile';
+import { initContextPanel, refreshContextPanel } from './context';
+import { attachHover, enhanceCodeBlocks, onDiagnostics, onHover } from './codeblocks';
 import type { HostToWebview, MessageViewDTO, WebviewToHost } from './protocol';
 import { currentModelDTO, currentVariant, key, post, sortVariants, store, type MentionItem } from './store';
 import type { AccountStatusMessage, AccountsMessage, QuotaMessage } from './protocolQuota';
@@ -53,6 +55,7 @@ function refreshAll(): void {
 initModels({ changed: refreshAll, openProviders });
 initQuota(quotaRingEl, openProviders);
 initMobile($<HTMLButtonElement>('phone-button'));
+initContextPanel(ring);
 
 /* ---------------- tools ---------------- */
 type Tool = MessageViewDTO['tools'][number];
@@ -140,6 +143,8 @@ function renderMessages(): void {
     return;
   }
   for (const m of store.state.messages) messagesEl.append(renderMessage(m));
+  enhanceCodeBlocks(messagesEl);
+  for (const pre of Array.from(messagesEl.querySelectorAll<HTMLElement>('pre.code-block'))) attachHover(pre);
   const last = store.state.messages[store.state.messages.length - 1];
   if (store.state.status === 'running' && !(last?.role === 'assistant' && last.text && last.streaming)) {
     const t = el('div', 'thinking');
@@ -621,6 +626,16 @@ window.addEventListener('message', (event: MessageEvent<Incoming>) => {
     case 'account-status':
       if (m.phase === 'done') store.accountStatus.delete(m.kind); else store.accountStatus.set(m.kind, m);
       refreshSheet('providers');
+      return;
+    case 'context-inspect':
+      store.contextInspect = m;
+      refreshContextPanel();
+      return;
+    case 'code-diagnostics':
+      onDiagnostics(m.files ?? []);
+      return;
+    case 'code-hover':
+      onHover(m.requestId, m.markdown);
       return;
     case 'tunnel':
       setTunnel(m);

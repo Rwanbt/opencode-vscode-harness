@@ -337,7 +337,21 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     onSessionCreated: () => sessionsChanged.fire(),
   };
 
+  /** Focuses whichever chat view this VS Code build actually shows. */
+  const focusChat = async (): Promise<void> => {
+    for (const id of [ChatViewProvider.viewType, ChatViewProvider.fallbackViewType]) {
+      try {
+        await vscode.commands.executeCommand(`${id}.focus`);
+        return;
+      } catch {
+        // The command only exists when that container is contributed and shown.
+      }
+    }
+  };
   view = new ChatViewProvider(context.extensionUri, shared, channel);
+  // Fallback container for builds without a secondary sidebar: a distinct view
+  // id and a distinct provider (VS Code rejects duplicate view ids).
+  const fallbackView = new ChatViewProvider(context.extensionUri, shared, channel, ChatViewProvider.fallbackViewType);
   {
     const chatView = view;
     const quota = registerQuotaFeature(context, (message) => chatView.postRaw(message), () => chatView.activeModel, {
@@ -367,6 +381,8 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   }
   context.subscriptions.push(
     vscode.window.registerWebviewViewProvider(ChatViewProvider.viewType, view, { webviewOptions: { retainContextWhenHidden: true } }),
+    vscode.window.registerWebviewViewProvider(ChatViewProvider.fallbackViewType, fallbackView, { webviewOptions: { retainContextWhenHidden: true } }),
+    fallbackView,
     view,
     sessionChanged,
     sessionsChanged,
@@ -417,16 +433,14 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       view?.reveal();
       return session.id;
     }),
-    vscode.commands.registerCommand('opencode.focus', async () => {
-      await vscode.commands.executeCommand('opencode.chatView.focus');
-    }),
+    vscode.commands.registerCommand('opencode.focus', async () => focusChat()),
     vscode.commands.registerCommand('opencode.addSelection', async () => {
       const files = activeEditorContext();
       if (files.length === 0) {
         void vscode.window.showInformationMessage('OpenCode: open a file to add it as context.');
         return;
       }
-      await vscode.commands.executeCommand('opencode.chatView.focus');
+      await focusChat();
       view?.addContext(files);
     }),
     vscode.commands.registerCommand('opencode.restartServer', async () => {

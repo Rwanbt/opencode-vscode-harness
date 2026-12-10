@@ -177,6 +177,27 @@ document.addEventListener('mousedown', (e) => {
   if (!popover.hidden && !popover.contains(t) && !owner?.contains(t)) closePopover();
 });
 
+/* ---------------- hover panels ---------------- */
+/**
+ * Opens a panel when the pointer rests on its trigger and closes it when the
+ * pointer leaves both the trigger and the panel (context/quota rings).
+ */
+export function hoverOpen(anchor: HTMLElement, open: () => void): void {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const cancel = (): void => { if (timer) clearTimeout(timer); timer = undefined; };
+  const leave = (): void => {
+    cancel();
+    timer = setTimeout(() => { if (owner === anchor) closePopover(); }, 280);
+  };
+  anchor.addEventListener('mouseenter', () => {
+    cancel();
+    timer = setTimeout(() => { if (!owner) open(); }, 120);
+  });
+  anchor.addEventListener('mouseleave', leave);
+  popover.addEventListener('mouseenter', cancel);
+  popover.addEventListener('mouseleave', leave);
+}
+
 /* ---------------- sheets ---------------- */
 const sheet = $('sheet');
 let sheetRender: (() => void) | undefined;
