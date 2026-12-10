@@ -1,12 +1,12 @@
 import { renderMarkdown } from '../core/markdown';
-import { button, el, fmt, hydrateIcons, icon, iconButton, iconEl, ringSvg } from './dom';
+import { button, el, hydrateIcons, icon, iconButton, iconEl } from './dom';
 import { clientCommands, openMcp, openReview, openSessionMenu, renderTodos, type ClientCommand } from './features';
 import { initModels, openEffortPicker, openManageModels, openModelPicker, setVariant } from './models';
 import { activeSheet, closePopover, nav, openList, popOwner, refreshSheet, type PopItem } from './overlay';
 import { openProviders } from './providers';
 import { initQuota, renderQuotaRing } from './quota';
 import { initMobile, setTunnel } from './mobile';
-import { initContextPanel, refreshContextPanel } from './context';
+import { initContextPanel, invalidateContextInspect, onContextInspect, renderContextRing, resetContextPanel } from './context';
 import { attachHover, enhanceCodeBlocks, onDiagnostics, onHover } from './codeblocks';
 import type { HostToWebview, MessageViewDTO, WebviewToHost } from './protocol';
 import { currentModelDTO, currentVariant, key, post, sortVariants, store, type MentionItem } from './store';
@@ -25,7 +25,7 @@ const input = $<HTMLTextAreaElement>('input');
 const sendButton = $<HTMLButtonElement>('send');
 const statusEl = $('status');
 const chipsEl = $('context-chips');
-const ring = $('context-ring');
+const ring = $<HTMLButtonElement>('context-ring');
 const sessionTitle = $('session-title');
 const agentTrigger = $<HTMLButtonElement>('agent-trigger');
 const modelTrigger = $<HTMLButtonElement>('model-trigger');
@@ -159,31 +159,7 @@ function renderHeader(): void {
   const s = store.sessions.find((x) => x.id === store.currentSession);
   sessionTitle.textContent = store.state.title || s?.title || 'New session';
   backButton.hidden = !store.state.parentSessionID;
-  const usage = store.state.usage;
-  const limit = usage?.limit ?? currentModelDTO()?.contextLimit;
-  const tokens = usage?.tokens ?? 0;
-  const pct = limit ? Math.min(1, tokens / limit) : 0;
-  ring.dataset.level = pct >= 0.9 ? 'full' : pct >= 0.7 ? 'warn' : 'ok';
-  ring.innerHTML = ringSvg(pct, 20, 8, 2.5);
-  const tip = el('div', 'tip');
-  const row = (k: string, v: string): HTMLElement => {
-    const r = el('div', 'tip-row');
-    r.append(el('span', '', k), el('b', '', v));
-    return r;
-  };
-  tip.append(row('Context', limit ? `${Math.round(pct * 100)}%` : '—'));
-  const bar = el('div', 'tip-bar');
-  const fill = el('i');
-  fill.style.width = `${pct * 100}%`;
-  bar.append(fill);
-  tip.append(bar, row('Tokens', limit ? `${fmt(tokens)} / ${fmt(limit)}` : fmt(tokens)));
-  if (usage?.cost !== undefined) tip.append(row('Cost', `$${usage.cost.toFixed(4)}`));
-  if (pct >= 0.7 && store.currentSession) {
-    const sid = store.currentSession;
-    tip.append(button('btn sm', 'Compact now', () => post({ type: 'compact-session', sessionID: sid })));
-  }
-  ring.append(tip);
-  ring.setAttribute('aria-label', `Context usage ${Math.round(pct * 100)}%`);
+  renderContextRing();
   renderQuotaRing();
 }
 
@@ -305,7 +281,7 @@ sessionTrigger.addEventListener('click', () => {
     ...store.sessions.filter((s) => !s.parentID).map((s) => ({
       id: s.id, name: s.title || s.id, selected: s.id === store.currentSession,
       meta: s.updated ? new Date(s.updated).toLocaleDateString(undefined, { month: 'short', day: 'numeric' }) : undefined,
-      onPick: () => { store.currentSession = s.id; post({ type: 'select-session', sessionID: s.id }); },
+      onPick: () => post({ type: 'select-session', sessionID: s.id }),
     })),
   ];
   openList(sessionTrigger, items, { search: true, placeholder: 'Search sessions', width: 320 });
@@ -550,14 +526,17 @@ window.addEventListener('message', (event: MessageEvent<Incoming>) => {
   const m = event.data as any;
   switch (m.type) {
     case 'state':
-      if (m.sessionID !== store.currentSession) { openTools.clear(); store.revert = undefined; }
+      if (m.sessionID !== store.currentSession) {
+        openTools.clear(); store.revert = undefined; resetContextPanel();
+      }
       store.state = m.state;
       store.currentSession = m.sessionID;
       renderMessages(); renderHeader(); renderComposer(); renderTodos(todosEl);
       return;
     case 'sessions':
       store.sessions = m.sessions;
-      store.currentSession = m.current ?? store.currentSession;
+      // Once a transcript is shown, only its state message can switch the active session.
+      store.currentSession ??= m.current;
       renderHeader();
       return;
     case 'catalog':
@@ -627,9 +606,15 @@ window.addEventListener('message', (event: MessageEvent<Incoming>) => {
       if (m.phase === 'done') store.accountStatus.delete(m.kind); else store.accountStatus.set(m.kind, m);
       refreshSheet('providers');
       return;
+    case 'context-usage':
+      if (m.sessionID === store.currentSession) {
+        invalidateContextInspect();
+        renderContextRing();
+      }
+      return;
     case 'context-inspect':
-      store.contextInspect = m;
-      refreshContextPanel();
+    case 'context-inspect-error':
+      onContextInspect(m);
       return;
     case 'code-diagnostics':
       onDiagnostics(m.files ?? []);

@@ -64,7 +64,13 @@ export interface ContextInspectMessage {
   systemPrompt?: string;
   tools: InspectTool[];
   messages: InspectMessage[];
-  usage: { tokens?: number; limit?: number; buckets?: InspectBucket[] };
+  usage: {
+    tokens?: number;
+    limit?: number;
+    /** Estimated wire-part sizes, used as relative weights for the measured window. */
+    breakdown?: Record<'system' | 'tools' | 'messages', number>;
+    buckets?: InspectBucket[];
+  };
   note?: string;
 }
 
@@ -383,16 +389,31 @@ export function messagesOf(transcript: readonly unknown[]): InspectMessage[] {
 // ---------------------------------------------------------------------------
 // usage
 
+/** The three disjoint wire slots. Don't sum bucket or transcript totals: those are separate views. */
+function breakdownOf(raw: unknown): NonNullable<ContextInspectMessage['usage']['breakdown']> | undefined {
+  const breakdown = { system: 0, tools: 0, messages: 0 };
+  for (const part of list(record(raw)?.parts)) {
+    const entry = record(part);
+    const slot: unknown = entry?.slot;
+    if (slot !== 'system' && slot !== 'tools' && slot !== 'messages') continue;
+    const tokens = num(entry?.tokens);
+    if (tokens === undefined || tokens < 0) return undefined;
+    breakdown[slot] += tokens;
+  }
+  const total = breakdown.system + breakdown.tools + breakdown.messages;
+  return Number.isFinite(total) && total > 0 ? breakdown : undefined;
+}
+
 /**
- * `{ tokens, limit, buckets }` from `context/usage`: the window's `measured`/`limit`, and one bucket per
- * `buckets[]` entry (share of the limit). Without that endpoint the figures come from the transcript's
- * last assistant message.
+ * The window total and its limit, plus independent breakdowns. Raw part sizes weight the stacked
+ * bar; neither they nor the usage buckets are added on top of the measured total.
  */
-export function usageOf(usage: unknown, transcript: readonly unknown[] = []): ContextInspectMessage['usage'] {
+export function usageOf(usage: unknown, transcript: readonly unknown[] = [], raw?: unknown): ContextInspectMessage['usage'] {
   const info = record(usage);
   const window = record(info?.window);
   const limit = num(window?.limit);
-  let tokens = num(window?.measured);
+  const totals = [num(window?.measured), num(record(raw)?.measuredPrompt), num(info?.estimatedTotal)];
+  let tokens = totals.find((count) => count !== undefined && count > 0) ?? totals.find((count) => count === 0);
   const buckets: InspectBucket[] = [];
   for (const part of list(info?.buckets)) {
     const entry = record(part);
@@ -421,6 +442,8 @@ export function usageOf(usage: unknown, transcript: readonly unknown[] = []): Co
   const result: ContextInspectMessage['usage'] = {};
   if (tokens !== undefined) result.tokens = tokens;
   if (limit !== undefined) result.limit = limit;
+  const breakdown = breakdownOf(raw);
+  if (breakdown) result.breakdown = breakdown;
   if (buckets.length > 0) result.buckets = buckets;
   return result;
 }
@@ -541,14 +564,15 @@ export async function inspectContext(sessionID: string, deps: ContextInspectorDe
     notes.push('The message list could not be read.');
   }
 
-  const resultUsage = usageOf(usage.ok ? usage.value : undefined, messages);
+  const resultUsage = usageOf(usage.value, messages, raw.value);
   if (!usage.ok) {
-    notes.push('Context usage from the last assistant message: GET …/context/usage is unavailable.');
-  } else {
-    const source = str(record(record(usage.value)?.prompt)?.source);
-    if (source === 'estimated') {
-      notes.push('The server reports the prompt usage as estimated, not measured.');
-    }
+    const rawTotal = num(record(raw.value)?.measuredPrompt);
+    const source = rawTotal !== undefined && rawTotal >= 0 ? 'the wire prompt index' : 'the last assistant message';
+    if (resultUsage.tokens !== undefined) notes.push(`Context usage from ${source}: GET …/context/usage is unavailable.`);
+  }
+  const source = str(record(record(usage.value)?.prompt)?.source ?? record(raw.value)?.source);
+  if (source === 'estimated') {
+    notes.push('The server reports the prompt usage as estimated, not measured.');
   }
 
   const message: ContextInspectMessage = { sessionID, tools, messages: rows, usage: resultUsage };

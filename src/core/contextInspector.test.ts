@@ -201,6 +201,22 @@ describe('usage and model', () => {
     assert.equal(bucketLabel('something_new'), 'something_new');
   });
 
+  it('classifies wire sizes without adding bucket or transcript totals', () => {
+    const usage = usageOf(USAGE, TRANSCRIPT, RAW);
+    assert.deepEqual(usage.breakdown, { system: 13, tools: 20, messages: 1 });
+    assert.equal(usage.tokens, 32465);
+  });
+
+  it('uses the raw total or estimate when the measured window is unavailable', () => {
+    assert.equal(usageOf(undefined, TRANSCRIPT, RAW).tokens, RAW.measuredPrompt);
+    assert.equal(usageOf({ window: { measured: 0 }, estimatedTotal: 10 }).tokens, 10);
+    assert.equal(usageOf({ window: { measured: 0 } }).tokens, 0);
+  });
+
+  it('does not present a partial wire breakdown when a part has no valid count', () => {
+    assert.equal(usageOf(USAGE, TRANSCRIPT, { parts: [...RAW.parts, { slot: 'messages', tokens: -4 }] }).breakdown, undefined);
+  });
+
   it('falls back to the last assistant message when there is no usage endpoint', () => {
     const usage = usageOf(undefined, TRANSCRIPT);
     assert.deepEqual(usage, { tokens: 20128 });

@@ -1,4 +1,5 @@
 import type { AuthMethodOption } from '../core/catalog';
+import type { ContextInspectMessage } from '../core/contextInspector';
 import type { PromptFileAttachment } from '../core/types';
 
 export interface MessageViewDTO {
@@ -154,21 +155,10 @@ export interface CustomProviderDTO {
  * `systemPrompt` is the prompt the model actually receives (`GET …/context/raw`, verbatim slices with
  * their labels as `# ` headers) when the server exposes it; otherwise it is the agent definition and
  * `note` says so. `tools` are the definitions in effect (`source` from the definition's origin),
- * `messages` the transcript rows with their prompt-token cost, and `usage` the window `measured`/`limit`
- * plus the per-bucket breakdown. Previews are one line, ≤ 120 characters; nothing here is a secret and
- * no file content beyond what the prompt itself carries is included.
+ * `messages` the transcript rows with their prompt-token cost, and `usage` the window total/limit
+ * plus the wire-slot and per-bucket breakdowns. Previews are one line, ≤ 120 characters.
  */
-export interface ContextInspectDTO {
-  sessionID: string;
-  /** `provider/model` the session runs on. */
-  model?: string;
-  systemPrompt?: string;
-  tools: Array<{ name: string; description?: string; source?: 'builtin' | 'mcp' | 'custom'; inputSchema?: string }>;
-  messages: Array<{ id: string; role: 'user' | 'assistant' | 'system'; tokens?: number; preview: string }>;
-  usage: { tokens?: number; limit?: number; buckets?: Array<{ label: string; tokens: number; percent?: number }> };
-  /** Where the data came from, and what is missing. Absent when everything answered. */
-  note?: string;
-}
+export type ContextInspectDTO = ContextInspectMessage;
 
 /**
  * ADDED (code blocks, §13): one file of a `code-diagnostics` answer. `path` is the key the webview sent
@@ -442,6 +432,7 @@ export type HostToWebview =
    * `ContextInspectDTO`. Also posted by the `opencode.inspectContext` command (with the open session).
    */
   | ({ type: 'context-inspect' } & ContextInspectDTO)
+  | { type: 'context-inspect-error'; sessionID?: string }
   /**
    * ADDED (code blocks, §13): answer to `code-diagnostics`, one row per requested path, in request order
    * (`files.length` ≤ 20, `diagnostics` ≤ 50 per file, errors first). `exists: false` = refused (outside

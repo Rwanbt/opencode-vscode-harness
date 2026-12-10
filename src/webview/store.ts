@@ -3,7 +3,7 @@
  * usage-limits, mcp, todos, diff, credentials, custom providers) are typed
  * loosely here so the UI tolerates additive host changes.
  */
-import type { AgentOption, HostToWebview, ModelOption, SessionSummary, StateDTO } from './protocol';
+import type { AgentOption, ContextInspectDTO, HostToWebview, ModelOption, SessionSummary, StateDTO } from './protocol';
 import type { AccountKind, AccountStatusMessage, AccountsMessage, QuotaMessage } from './protocolQuota';
 
 export const vscodeApi = window.acquireVsCodeApi?.();
@@ -37,16 +37,6 @@ export interface McpServer { name: string; status: string; error?: string; integ
 export interface Todo { content: string; status: string; priority?: string }
 export interface FileDiff { file?: string; path?: string; additions?: number; deletions?: number; status?: string }
 export interface Credential { id: string; integrationID: string; label?: string; type?: string; active?: boolean }
-export interface ContextInspect {
-  sessionID?: string;
-  model?: string;
-  systemPrompt?: string;
-  tools: Array<{ name: string; description?: string; source?: string; inputSchema?: string }>;
-  messages: Array<{ id: string; role: 'user' | 'assistant' | 'system'; tokens?: number; preview: string }>;
-  usage: { tokens?: number; limit?: number; buckets?: Array<{ label: string; tokens?: number; percent?: number }> };
-  note?: string;
-}
-
 export interface CustomProvider { id: string; name?: string; baseURL?: string; models?: Array<{ id: string; name?: string }>; path?: string }
 
 export const store = {
@@ -76,7 +66,7 @@ export const store = {
   revert: undefined as { messageID?: string; files?: FileDiff[] } | undefined,
   credentials: [] as Credential[],
   customProviders: [] as CustomProvider[],
-  contextInspect: undefined as ContextInspect | undefined,
+  contextInspect: undefined as ContextInspectDTO | undefined,
   shellMode: false,
 };
 

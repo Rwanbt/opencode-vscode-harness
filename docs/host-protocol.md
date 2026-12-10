@@ -255,8 +255,10 @@ handed to the device that redeems it.
 
 The panel behind the context ring (`inspect-context` → `context-inspect`, command
 `opencode.inspectContext`): the system prompt **as the model receives it**, the tool definitions in effect,
-the conversation with each row's prompt-token cost, and the window's occupancy with its bucket breakdown —
-the VS Code counterpart of Desktop's context panel.
+the conversation with each row's prompt-token cost, and one stacked bar for total context-window occupancy.
+Like DSH, the bar's filled length is the used share of the model window. It splits that length among
+system prompt, tool definitions and messages using their relative raw token sizes. Without a wire
+breakdown, it uses one neutral segment rather than guessing. The granular buckets remain expandable.
 
 ```ts
 // webview → host
@@ -265,8 +267,11 @@ the VS Code counterpart of Desktop's context panel.
 | { type: 'context-inspect'; sessionID: string; model?: string; systemPrompt?: string;
     tools: Array<{ name: string; description?: string; source?: 'builtin' | 'mcp' | 'custom'; inputSchema?: string }>;
     messages: Array<{ id: string; role: 'user' | 'assistant' | 'system'; tokens?: number; preview: string }>;
-    usage: { tokens?: number; limit?: number; buckets?: Array<{ label: string; tokens: number; percent?: number }> };
+    usage: { tokens?: number; limit?: number;
+      breakdown?: { system: number; tools: number; messages: number };
+      buckets?: Array<{ label: string; tokens: number; percent?: number }> };
     note?: string }
+| { type: 'context-inspect-error'; sessionID?: string }
 ```
 
 | Message | Trigger |
@@ -281,7 +286,8 @@ the VS Code counterpart of Desktop's context panel.
 | `tools[]` | the same answer's `slot: "tools"` part: a JSON array of `{ name, description, inputSchema }`; `source` from the part's `ref.source` (`tool/*` → `builtin`, `mcp/*` → `mcp`, `plugin/*`/`custom/*`/`command/*` → `custom`); `inputSchema` is that JSON, ≤ 2000 chars | no raw endpoint → only the names of `context/usage` → `prompt.tools[]`, without schemas (and `note` says so) |
 | `model` | the raw answer's `model` (`provider/model`), else the last assistant message's | never (fallback chain); omitted only when nothing reports one |
 | `messages[]` | `GET /api/session/:id/message`: `user`, `assistant`, `synthetic`/`system` rows (tool traffic, `idle` and model/agent switches dropped; `synthetic`/`system` are shown as `system`); `tokens` = `tokens.input + tokens.cache.read + tokens.cache.write` of assistant rows | never, unless the transcript cannot be read |
-| `usage.tokens/limit` | `GET /api/experimental/session/:id/context/usage?topItems=50` → `window.measured` / `window.limit` | no usage endpoint → the last assistant message's prompt tokens; `limit` then absent |
+| `usage.tokens/limit` | `GET /api/experimental/session/:id/context/usage?topItems=50` → `window.measured` / `window.limit`; raw `measuredPrompt`, `estimatedTotal` or the last assistant message can supply missing usage | the webview uses the current session/model summary if available; otherwise it does not guess the occupancy |
+| `usage.breakdown` | sums sizes of raw parts by `slot` (`system`, `tools`, `messages`), used only to split the bar | no usable raw token sizes |
 | `usage.buckets[]` | the same answer's `buckets[]` (`files`, `skills`, `cm_catalog`, `mcp`, `baseline`, `agents_global`, `messages`…), labelled (`Files`, `Skills`, `Tool catalogue`, …), `percent` = share of `limit` (one decimal), biggest first, zero rows dropped | server without buckets |
 | `note` | always present with a short account of what answered and what did not (system prompt source, missing endpoints, `estimated` usage, transcript size) | never empty when any fallback was used |
 
@@ -290,7 +296,7 @@ message id. Descriptions are ≤ 240 characters, hovers/schemas ≤ 2000. No cre
 value is ever read by this path, and file content only appears where the prompt itself carries it (the
 system prompt and the previews the transcript already holds).
 
-### 12.2 Live evidence (server 2.5.1, session `ses_d9f3c3dbeffeo0qVWV994HV7D1`)
+### 12.2 Live evidence (server 2.5.1, test session)
 
 `GET …/context/usage?topItems=3` answered `window {measured: 32465, limit: 1 000 000, compactionTrigger:
 850 000, reserve: 150 000, lastOutput: 229}`, `prompt.source: "live"`, 8 system slices and 24 tools;

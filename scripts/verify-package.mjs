@@ -18,11 +18,12 @@
  * that reaches the bundle fails the build even if the file list is "allowed".
  *
  * Usage:
- *   node scripts/verify-package.mjs [path/to/extension.vsix]
+ *   node scripts/verify-package.mjs [--proposed] [path/to/extension.vsix]
+ * Stable mode (default) refuses manifests that require proposed APIs.
  * Exit: 0 ok, 1 violation, 2 usage/IO error.
  */
 import { execFileSync } from 'node:child_process';
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, extname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -76,18 +77,11 @@ function violation(path) {
   return 'not on the allow-list';
 }
 
-function walk(dir) {
-  const out = [];
-  for (const entry of readdirSync(dir, { withFileTypes: true })) {
-    const full = join(dir, entry.name);
-    if (entry.isDirectory()) out.push(...walk(full));
-    else if (entry.isFile()) out.push(full);
-  }
-  return out;
-}
-
 function main() {
-  const target = process.argv[2] ?? join(repoRoot, 'opencode-harness-0.1.0.vsix');
+  const args = process.argv.slice(2);
+  const proposed = args.includes('--proposed');
+  const { name, version } = JSON.parse(readFileSync(join(repoRoot, 'package.json'), 'utf8'));
+  const target = args.find((arg) => arg !== '--proposed') ?? join(repoRoot, proposed ? `${name}-proposed.vsix` : `${name}-${version}.vsix`);
   if (!existsSync(target)) {
     console.error(`verify-package: no .vsix at ${target} (run \`pnpm run package\` first)`);
     process.exit(2);
@@ -116,8 +110,8 @@ function main() {
     if (reason) problems.push(`${entry}  (${reason})`);
   }
 
-  // The extension must actually carry its code and its manifest.
-  for (const required of ['package.json', 'dist/extension.js']) {
+  // The extension must actually carry its code, manifest and webview assets.
+  for (const required of ['package.json', 'dist/extension.js', 'dist/media/webview.js', 'dist/media/webview.css']) {
     if (!extensionEntries.includes(required)) problems.push(`${required}  (MISSING — the package is not runnable)`);
   }
   const size = statSync(target).size;
@@ -131,6 +125,12 @@ function main() {
     execFileSync('unzip', ['-q', target, '-d', extracted], { stdio: 'ignore' });
     const payload = join(extracted, 'extension');
     if (existsSync(payload)) {
+      const manifest = JSON.parse(readFileSync(join(payload, 'package.json'), 'utf8'));
+      if (!proposed && (manifest.enabledApiProposals?.length || Object.hasOwn(manifest.contributes ?? {}, 'chatSessions'))) {
+        problems.push('stable manifest declares proposed APIs or chat sessions');
+      }
+      const viewIDs = Object.values(manifest.contributes?.views ?? {}).flat().map((view) => view.id);
+      if (new Set(viewIDs).size !== viewIDs.length) problems.push('manifest declares duplicate view IDs');
       // The scanner resolves its repository from its own location, so run a
       // copy that lives *inside* the extracted tree: otherwise it scans this
       // checkout instead of the payload.

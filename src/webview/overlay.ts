@@ -178,24 +178,49 @@ document.addEventListener('mousedown', (e) => {
 });
 
 /* ---------------- hover panels ---------------- */
-/**
- * Opens a panel when the pointer rests on its trigger and closes it when the
- * pointer leaves both the trigger and the panel (context/quota rings).
- */
-export function hoverOpen(anchor: HTMLElement, open: () => void): void {
+const meterAnchors = new Set<HTMLElement>();
+
+/** Context and quotas share one surface and the same mouse/keyboard behavior. */
+export function bindMeterPanel(anchor: HTMLButtonElement, label: string, render: (root: HTMLElement) => void, onOpen?: () => void): void {
+  meterAnchors.add(anchor);
+  anchor.removeAttribute('title');
+  anchor.setAttribute('aria-controls', 'popover');
+  anchor.setAttribute('aria-expanded', 'false');
   let timer: ReturnType<typeof setTimeout> | undefined;
-  const cancel = (): void => { if (timer) clearTimeout(timer); timer = undefined; };
-  const leave = (): void => {
+  const cancel = (): void => { clearTimeout(timer); };
+  const open = (): void => {
+    if (owner === anchor) return;
+    onOpen?.();
+    openCustom(anchor, render, { width: 264, alignRight: true, above: false, cls: 'quota-popover', onClose: () => {
+      for (const attr of ['role', 'aria-label', 'tabindex']) popover.removeAttribute(attr);
+    } });
+    popover.tabIndex = -1;
+    popover.setAttribute('role', 'dialog');
+    popover.setAttribute('aria-label', label);
+  };
+  const leave = (e: MouseEvent): void => {
+    if (owner !== anchor || e.relatedTarget === anchor || (e.relatedTarget instanceof Node && popover.contains(e.relatedTarget))) return;
     cancel();
-    timer = setTimeout(() => { if (owner === anchor) closePopover(); }, 280);
+    timer = setTimeout(() => { if (owner === anchor && !popover.contains(document.activeElement)) closePopover(); }, 280);
   };
   anchor.addEventListener('mouseenter', () => {
     cancel();
-    timer = setTimeout(() => { if (!owner) open(); }, 120);
+    timer = setTimeout(() => { if (!owner || meterAnchors.has(owner)) open(); }, 120);
   });
-  anchor.addEventListener('mouseleave', leave);
-  popover.addEventListener('mouseenter', cancel);
+  anchor.addEventListener('mouseleave', (e) => { cancel(); leave(e); });
+  popover.addEventListener('mouseenter', () => { if (owner === anchor) cancel(); });
   popover.addEventListener('mouseleave', leave);
+  anchor.addEventListener('click', (e) => {
+    cancel();
+    open();
+    if (e.detail === 0) popover.focus();
+  });
+  popover.addEventListener('keydown', (e) => {
+    if (owner !== anchor || e.key !== 'Escape') return;
+    e.stopPropagation();
+    closePopover();
+    anchor.focus();
+  });
 }
 
 /* ---------------- sheets ---------------- */

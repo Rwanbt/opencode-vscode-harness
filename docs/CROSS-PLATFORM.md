@@ -1,8 +1,9 @@
 # Cross-platform checklist
 
-Status: audited on Linux (Ubuntu, Node 20/24, pnpm 11) on 2026-12-10. Windows and
-macOS rows are **declared expectations backed by CI**, not results observed on
-those platforms in this session.
+Status: audited on Linux on 2026-12-10. The build matrix targets Node 24 and the
+pnpm version in `package.json`. Older CI runs stopped during pnpm setup; Windows
+and macOS behavior remains unverified. A matrix build does not test the installed
+extension or OpenCode Desktop on either of those platforms.
 
 Legend: ✅ verified here · 🟡 fixed, needs a run on that OS · ❌ defect, owner action needed · ⚪ not applicable.
 
@@ -14,7 +15,7 @@ This document intentionally does **not** ship inside the `.vsix` (see
 ## 1. How to run the matrix
 
 ```bash
-pnpm install --frozen-lockfile
+pnpm install --frozen-lockfile --ignore-scripts
 pnpm run typecheck
 pnpm run test:unit                     # node --test over dist-test/**/*.test.cjs
 pnpm run build:prod

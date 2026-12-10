@@ -15,6 +15,12 @@ import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, w
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 
+// This script launches VS Code windows, just like the opt-in integration suite.
+if (process.env.OPENCODE_ALLOW_GUI_TESTS !== '1') {
+  console.log('smoke-install: skipped; set OPENCODE_ALLOW_GUI_TESTS=1 to run this graphical test.');
+  process.exit(0);
+}
+
 const repo = resolve(dirname(new URL(import.meta.url).pathname), '..');
 // Never pick the experimental build by accident: it declares a proposed API and
 // is *supposed* to be refused on a normal install.

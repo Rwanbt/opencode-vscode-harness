@@ -1,6 +1,6 @@
 /** Quota ring + floating quota panel (reproduces dsh-model-quota-panel). */
 import { countdown, el, ringSvg } from './dom';
-import { footerItem, hoverOpen, openCustom, popOwner } from './overlay';
+import { bindMeterPanel, footerItem, popOwner } from './overlay';
 import { post, store } from './store';
 import { meterPercentOf, pickQuotaProvider, type QuotaProvider } from './protocolQuota';
 
@@ -12,9 +12,7 @@ let manage: () => void = () => undefined;
 export function initQuota(ring: HTMLButtonElement, openProviders: () => void): void {
   ringEl = ring;
   manage = openProviders;
-  const openPanel = (): void => openCustom(ring, renderPanel, { width: 264, alignRight: true, above: false, cls: 'quota-popover' });
-  ring.addEventListener('click', () => { if (popOwner() !== ring) openPanel(); });
-  hoverOpen(ring, openPanel);
+  bindMeterPanel(ring, 'Subscription quotas', renderPanel);
   setInterval(() => { if (popOwner() === ring) refreshPanel(); }, 30_000);
 }
 
@@ -44,8 +42,8 @@ export function renderQuotaRing(): void {
   const pct = active ? meterPercentOf(active) : undefined;
   ringEl.innerHTML = ringSvg((pct ?? 0) / 100, 14, 5.5, 2);
   ringEl.append(el('span', '', pct === undefined ? '—' : `${pct} %`));
-  ringEl.title = active ? `${active.label} · ${pct === undefined ? 'no quota data' : `${pct} % used`}` : 'No quota data available';
-  ringEl.setAttribute('aria-label', ringEl.title);
+  const label = active ? `${active.label} · ${pct === undefined ? 'no quota data' : `${pct} % used`}` : 'No quota data available';
+  ringEl.setAttribute('aria-label', label);
   if (popOwner() === ringEl) refreshPanel();
 }
 
@@ -100,7 +98,6 @@ function section(p: QuotaProvider, headline: boolean): HTMLElement {
 
 function renderPanel(root: HTMLElement): void {
   const panel = el('div', 'panel');
-  panel.setAttribute('role', 'dialog');
   const list = cards();
   const active = activeQuota();
   if (!list.length) panel.append(el('div', 'q-note', store.quota?.error ? `Quota data unavailable: ${store.quota.error}` : 'No quota data available'));

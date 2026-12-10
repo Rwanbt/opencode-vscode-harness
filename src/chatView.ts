@@ -342,8 +342,8 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
       </button>
       <div class="header-actions">
         <button id="phone-button" class="icon-btn phone-btn" title="Connect your phone" aria-haspopup="dialog" data-icon="phone"></button>
-        <div id="context-ring" class="context-ring" tabindex="0" role="img" aria-label="Context usage"></div>
-        <button id="quota-ring" class="quota-ring" title="Subscription quotas" aria-haspopup="dialog"></button>
+        <button id="context-ring" class="icon-btn context-ring" type="button" aria-label="Context usage" aria-haspopup="dialog" aria-controls="popover" aria-expanded="false"></button>
+        <button id="quota-ring" class="quota-ring" aria-haspopup="dialog"></button>
         <button id="session-menu" class="icon-btn" title="Session actions" data-icon="more"></button>
         <button id="new-session" class="icon-btn" title="New session" data-icon="plus"></button>
       </div>
@@ -568,6 +568,12 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
           this.log.appendLine(`[webview] unknown message ${JSON.stringify(message)}`);
       }
     } catch (error) {
+      const request = message as unknown as WebviewToHostParity;
+      if (request?.type === 'inspect-context') {
+        this.log.appendLine('[context] Could not read context details.');
+        this.post({ type: 'context-inspect-error', sessionID: request.sessionID ?? this.sessionID });
+        return;
+      }
       const detail = error instanceof Error ? error.message : String(error);
       this.log.appendLine(`[webview] error: ${detail}`);
       this.post({ type: 'error', message: detail });
@@ -1172,7 +1178,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
       model: () => this.sessionInfo.get(sessionID)?.model?.id,
     });
     this.lastContextInspect.set(sessionID, payload);
-    this.post({ type: 'context-inspect', ...payload } as unknown as HostToWebview);
+    this.post({ type: 'context-inspect', ...payload });
     this.log.appendLine(
       `[context] ${sessionID}: ${payload.tools.length} tool(s), ${payload.messages.length} message(s), ${payload.usage.tokens ?? '?'}/${payload.usage.limit ?? '?'} tokens${payload.note ? ` — ${payload.note}` : ''}`,
     );

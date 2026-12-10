@@ -80,6 +80,7 @@ const testConfig = {
     'src/core/tunnel.test.ts',
     // Context inspector (`inspect-context`) and the chat code blocks' LSP bridge (docs/host-protocol.md §12, §13).
     'src/core/contextInspector.test.ts',
+    'src/webview/contextMeter.test.ts',
     'src/core/lspBridge.test.ts',
   ],
   bundle: true,
