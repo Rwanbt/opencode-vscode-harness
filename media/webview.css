@@ -443,3 +443,15 @@ kbd { font-family: var(--mono); font-size: 11px; min-width: 18px; height: 18px; 
 .row-actions { margin-left: auto; }
 .pop-tip { font-size: 11px; color: var(--oc-faint); padding: 4px 10px 6px; }
 .variant-chips.accounts { padding: 0 8px 6px 10px; }
+.phone-btn { position: relative; }
+.phone-btn[data-status=on] { color: var(--oc-success); }
+.phone-btn[data-status=on]::after { content: ''; position: absolute; top: 5px; right: 5px; width: 6px; height: 6px; border-radius: 50%; background: var(--oc-success); box-shadow: 0 0 0 2px var(--oc-bg); }
+.phone-btn[data-status=starting] { color: var(--oc-accent); }
+.panel.mobile { display: flex; flex-direction: column; gap: 10px; width: auto; }
+.mobile-head { display: flex; align-items: center; gap: 8px; font-weight: 600; font-size: 13px; }
+.mobile-wait { display: flex; align-items: center; gap: 8px; justify-content: center; padding: 24px 0; }
+.qr { align-self: center; width: 200px; height: 200px; padding: 10px; background: #fff; border-radius: var(--radius-lg); box-shadow: var(--oc-elev-raised); display: flex; align-items: center; justify-content: center; }
+.qr svg { width: 100%; height: 100%; display: block; }
+.q-note.center { text-align: center; margin: 0; }
+.panel.mobile p.q-note { margin: 0; }
+.panel.mobile { max-height: none; overflow: visible; } .panel.mobile .row-actions.end { padding: 0; }

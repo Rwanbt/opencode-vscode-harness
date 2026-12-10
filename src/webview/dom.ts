@@ -45,7 +45,8 @@ export const ICONS: Record<string, string> = {
   gauge: svg('<path d="M12 14l4-4"/><path d="M3.3 19a10 10 0 1 1 17.4 0"/>'),
   diff: svg('<path d="M12 3v14M5 10h14M5 21h14"/>'),
   todo: svg('<rect x="3" y="5" width="6" height="6" rx="1"/><path d="m3 17 2 2 4-4M13 6h8M13 12h8M13 18h8"/>'),
-  logo: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="4" y="3" width="16" height="18" rx="2"/><rect x="8" y="7" width="8" height="10" rx="1" fill="currentColor" opacity=".35"/></svg>',
+  logo: '<svg viewBox="0 0 512 512" fill="none"><path d="M320 224V352H192V224H320Z" fill="currentColor" opacity=".45"/><path fill-rule="evenodd" clip-rule="evenodd" d="M384 416H128V96H384V416ZM320 160H192V352H320V160Z" fill="currentColor"/></svg>',
+  phone: svg('<rect x="6" y="2" width="12" height="20" rx="2.5"/><path d="M11 18h2"/>'),
 };
 
 export const icon = (name: string): string => ICONS[name] ?? ICONS.tool;

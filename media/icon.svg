@@ -1,6 +1,1 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
-  <!-- "OpenCode" marker: an open angle bracket closing into a code chevron -->
-  <path d="M8.5 4.5 2.5 12l6 7.5" />
-  <path d="M15.5 4.5 21.5 12l-6 7.5" />
-  <path d="M13.2 7.5 10.8 16.5" />
-</svg>
+<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 512 512" fill="none"><path d="M320 224V352H192V224H320Z" fill="currentColor" opacity=".45"/><path fill-rule="evenodd" clip-rule="evenodd" d="M384 416H128V96H384V416ZM320 160H192V352H320V160Z" fill="currentColor"/></svg>

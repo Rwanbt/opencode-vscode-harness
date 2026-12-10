@@ -5,6 +5,7 @@ import { initModels, openEffortPicker, openManageModels, openModelPicker, setVar
 import { activeSheet, closePopover, nav, openList, popOwner, refreshSheet, type PopItem } from './overlay';
 import { openProviders } from './providers';
 import { initQuota, renderQuotaRing } from './quota';
+import { initMobile, setTunnel } from './mobile';
 import type { HostToWebview, MessageViewDTO, WebviewToHost } from './protocol';
 import { currentModelDTO, currentVariant, key, post, sortVariants, store, type MentionItem } from './store';
 import type { AccountStatusMessage, AccountsMessage, QuotaMessage } from './protocolQuota';
@@ -51,6 +52,7 @@ function refreshAll(): void {
 }
 initModels({ changed: refreshAll, openProviders });
 initQuota(quotaRingEl, openProviders);
+initMobile($<HTMLButtonElement>('phone-button'));
 
 /* ---------------- tools ---------------- */
 type Tool = MessageViewDTO['tools'][number];
@@ -619,6 +621,9 @@ window.addEventListener('message', (event: MessageEvent<Incoming>) => {
     case 'account-status':
       if (m.phase === 'done') store.accountStatus.delete(m.kind); else store.accountStatus.set(m.kind, m);
       refreshSheet('providers');
+      return;
+    case 'tunnel':
+      setTunnel(m);
       return;
     case 'client-command': {
       const c = COMMANDS.find((x) => x.name === m.name);
