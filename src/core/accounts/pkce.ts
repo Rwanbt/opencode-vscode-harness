@@ -93,6 +93,9 @@ export function openableUrl(value: unknown): string | undefined {
 export function redactDiagnostic(text: unknown, max = 400): string {
   if (typeof text !== 'string') return '';
   const redacted = text
+    .replace(/\bBearer\s+[A-Za-z0-9._~+/=-]+/gu, 'Bearer [redacted]')
+    .replace(/\boc_sk_[A-Za-z0-9_-]{6,}/gu, '[redacted]')
+    .replace(/server password\s+\S+/giu, 'server password [redacted]')
     .replace(/sk-ant-[A-Za-z0-9_-]{6,}/gu, '[redacted]')
     .replace(/\beyJ[A-Za-z0-9_-]{8,}(?:\.[A-Za-z0-9_-]+){1,2}\b/gu, '[redacted]')
     .replace(/\b(?:rt|oc|sk)-[A-Za-z0-9_-]{12,}/gu, '[redacted]')

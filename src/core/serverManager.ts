@@ -1,4 +1,5 @@
 import { spawn, type ChildProcessByStdio } from 'node:child_process';
+import { redactSecrets } from './redact';
 import type { Readable as NodeReadable } from 'node:stream';
 import { randomBytes } from 'node:crypto';
 import { existsSync, mkdirSync } from 'node:fs';
@@ -330,6 +331,11 @@ export class ServerManager {
     // server at a scratch directory; by default it is a directory we own.
     const workingDirectory = serverProcessCwd() ?? cwd;
     this.hooks.log(`Spawning ${command} in ${workingDirectory}.`);
+    // On Windows the global `opencode` is a `.cmd` shim: Node cannot spawn that
+    // without a shell, so the bare command (and anything resolved from PATH) is
+    // spawned through `cmd.exe`. Absolute paths stay direct to keep arguments
+    // quoted exactly as given.
+    const bare = !command.includes('/') && !command.includes('\\');
     const child: ServerProcess = spawn(command, args, {
       cwd: workingDirectory,
       env: {
@@ -339,6 +345,8 @@ export class ServerManager {
         BROWSER: 'none',
       },
       stdio: ['ignore', 'pipe', 'pipe'] as const,
+      shell: process.platform === 'win32' && bare,
+      windowsHide: true,
     });
     this.child = child;
     this.childOutput = [];
@@ -457,7 +465,7 @@ export async function waitForBanner(
       resolve(value);
     };
     const timer = setTimeout(() => {
-      hookLog(`Server start timed out after ${timeoutMs}ms; output: ${output.slice(-5).join(' | ') || '(silent)'}`);
+      hookLog(`Server start timed out after ${timeoutMs}ms; output: ${redactSecrets(output.slice(-5).join(' | ')) || '(silent)'}`);
       finish(undefined);
     }, timeoutMs);
     timer.unref?.();
@@ -469,7 +477,7 @@ export async function waitForBanner(
         if (line.trim() !== '') {
           output.push(line.trim());
           if (line.trim().length <= 200) {
-            log.appendLine(`[server] ${line.trim()}`);
+            log.appendLine(`[server] ${redactSecrets(line.trim())}`);
           }
         }
       }

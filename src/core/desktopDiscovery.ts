@@ -59,13 +59,39 @@ export interface PortListener {
   address: string;
 }
 
+/** `true` when running on Windows (kept as a function so tests can inject it). */
+export const isWindows = (env: NodeJS.ProcessEnv = process.env): boolean => (env.OS ?? process.platform) === 'win32';
+
+/**
+ * Where OpenCode keeps its *state* (`service.json`, opt-out markers).
+ * Linux/macOS use XDG, Windows uses `%LOCALAPPDATA%\opencode`; a legacy
+ * `~/.local/state` is still honoured when it exists.
+ */
 export function stateHome(env: NodeJS.ProcessEnv = process.env): string {
-  return env.XDG_STATE_HOME && env.XDG_STATE_HOME.trim() !== '' ? env.XDG_STATE_HOME : join(homedir(), '.local', 'state');
+  if (env.XDG_STATE_HOME && env.XDG_STATE_HOME.trim() !== '') return env.XDG_STATE_HOME;
+  if (isWindows(env)) {
+    const local = env.LOCALAPPDATA ?? env.APPDATA;
+    if (local && local.trim() !== '') return join(local, 'opencode');
+  }
+  return join(homedir(), '.local', 'state');
 }
 
+/**
+ * Where OpenCode keeps its *configuration* (`service.json` for the desktop
+ * client, `auth.json`, `opencode.json`). Windows uses `%APPDATA%\opencode`.
+ */
 export function configHome(env: NodeJS.ProcessEnv = process.env): string {
-  return env.XDG_CONFIG_HOME && env.XDG_CONFIG_HOME.trim() !== '' ? env.XDG_CONFIG_HOME : join(homedir(), '.config');
+  if (env.XDG_CONFIG_HOME && env.XDG_CONFIG_HOME.trim() !== '') return env.XDG_CONFIG_HOME;
+  if (isWindows(env)) {
+    const roaming = env.APPDATA ?? env.LOCALAPPDATA;
+    if (roaming && roaming.trim() !== '') return join(roaming, 'opencode');
+  }
+  return join(homedir(), '.config');
 }
+
+/** The client binary name for this platform (`opencode-cli` / `opencode-cli.exe`). */
+export const cliBinaryNames = (env: NodeJS.ProcessEnv = process.env): string[] =>
+  isWindows(env) ? ['opencode-cli.exe', 'opencode-cli.cmd', 'opencode-cli'] : ['opencode-cli'];
 
 /** `~/.local/state/opencode/service.json` — the CLI service registration. */
 export function serviceStatePath(env: NodeJS.ProcessEnv = process.env): string {
@@ -228,15 +254,21 @@ export function findDesktopClis(userDataDir: string = desktopUserDataDir()): Des
   const installs: DesktopInstall[] = [];
   try {
     for (const entry of readdirSync(cliRoot)) {
-      const cliPath = join(cliRoot, entry, 'opencode-cli');
+      const cliPath = cliBinaryNames().map((name) => join(cliRoot, entry, name)).find((candidate) => {
+        try {
+          return statSync(candidate).isFile();
+        } catch {
+          return false;
+        }
+      });
       try {
-        if (!statSync(cliPath).isFile()) {
+        if (!cliPath || !statSync(cliPath).isFile()) {
           continue;
         }
       } catch {
         continue;
       }
-      installs.push({ cliPath, versionDir: entry, version: versionFromDirName(entry) });
+      installs.push({ cliPath: cliPath as string, versionDir: entry, version: versionFromDirName(entry) });
     }
   } catch {
     return [];
@@ -295,7 +327,7 @@ export function listServerProcesses(procRoot = '/proc'): ServerProcess[] {
     if (argv.length < 2) {
       continue;
     }
-    const executable = argv[0].split('/').pop() ?? '';
+    const executable = (argv[0].split(/[\\/]/u).pop() ?? '').replace(/\.(exe|cmd|bat)$/iu, '');
     if (executable !== 'opencode-cli' && executable !== 'opencode') {
       continue;
     }

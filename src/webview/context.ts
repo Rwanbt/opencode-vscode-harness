@@ -8,26 +8,22 @@ import { hoverOpen, openCustom, popOwner } from './overlay';
 import { post, store, type ContextInspect } from './store';
 
 let anchorEl: HTMLElement;
-let pinned = false;
 
 export function initContextPanel(anchor: HTMLElement): void {
   anchorEl = anchor;
-  hoverOpen(anchor, () => openPanel(false));
+  hoverOpen(anchor, () => openPanel());
   anchor.addEventListener('click', () => {
-    if (popOwner() === anchor) return;
-    pinned = true;
-    openPanel(true);
+    if (popOwner() !== anchor) openPanel();
   });
 }
 
-function openPanel(pin: boolean): void {
-  pinned = pin;
+function openPanel(): void {
   post({ type: 'inspect-context', sessionID: store.currentSession });
   openCustom(anchorEl, render, { width: 330, alignRight: true, above: false, cls: 'ctx-popover' });
 }
 
 export function refreshContextPanel(): void {
-  if (popOwner() !== anchorEl || !pinned) return;
+  if (popOwner() !== anchorEl) return;
   const pop = document.getElementById('popover');
   if (pop) { pop.replaceChildren(); render(pop); }
 }
