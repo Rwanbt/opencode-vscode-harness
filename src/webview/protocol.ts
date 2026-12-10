@@ -54,6 +54,90 @@ export interface ModelOption {
   contextLimit?: number;
 }
 
+/**
+ * ADDED (parity §9.4): one row of the `models` message — the model picker's
+ * data. It carries everything the desktop's row/flyout needs: reasoning
+ * efforts, the free/latest badges, the release date, the accepted input
+ * modalities and the price list.
+ */
+export interface ModelOptionDTO {
+  providerID: string;
+  modelID: string;
+  name: string;
+  providerName: string;
+  /** Context window of the model, `0` when the server does not report one. */
+  contextLimit: number;
+  /** `Model.Info.variants[].id`, ordered by `EFFORT_ORDER` then alphabetically. */
+  variants: string[];
+  /** `opencode` model with `cost.input === 0` (or any model priced at 0). */
+  free: boolean;
+  /** Newest of its `family` for this provider (the visibility rule's family index). */
+  latest: boolean;
+  /** Epoch ms of `time.released`, `null` when unknown. */
+  releaseDate: number | null;
+  family: string | null;
+  /** `capabilities.input`: `text`, `image`, `pdf`, `video`, `audio`… */
+  inputModalities: string[];
+  /** USD per 1M tokens, as `Model.Info.cost` reports it. */
+  cost: Array<{ input: number; output: number; cache?: { read: number; write: number } }>;
+  /** ADDED (parity §2.7): the row is the fast/slow twin of another model. */
+  speed?: boolean;
+}
+
+/** ADDED (parity §9.1): the Console `usage/limits` payload, `resetsAt` in epoch ms. */
+export interface UsageLimitsDTO {
+  workspace?: { id: string; name?: string; usageURL?: string };
+  go?: {
+    rolling?: { percent: number; limited: boolean; resetsAt?: number };
+    weekly?: { percent: number; limited: boolean; resetsAt?: number };
+    monthly?: { percent: number; limited: boolean; resetsAt?: number };
+  };
+  budgets: Array<{
+    id: string;
+    limit: number;
+    spent: number;
+    scope: 'each' | 'combined';
+    per: 'set' | 'model';
+    coverage: 'all' | 'models';
+    models: Array<{ providerID: string; modelID: string; name: string; spent?: number }>;
+    vendors: string[];
+    inputPriceAtLeast?: number;
+    picked: boolean;
+    shared: boolean;
+    resetsAt?: number;
+  }>;
+}
+
+/** ADDED (parity §9.16): one changed file of the review panel. */
+export interface FileDiffDTO {
+  /** Path relative to the workspace, as the server reports it. */
+  file: string;
+  additions: number;
+  deletions: number;
+  status: 'added' | 'deleted' | 'modified' | 'renamed';
+  /** Unified patch (may be large; the UI renders counts, `open-diff` shows the editor). */
+  patch?: string;
+  /** Set when the server truncated the patch. */
+  more?: boolean;
+}
+
+/** ADDED (parity §9.19): one stored credential, values never included. */
+export interface CredentialDTO {
+  id: string;
+  integrationID: string;
+  label: string;
+  type: 'key' | 'oauth' | 'external' | 'command' | 'env';
+  active: boolean;
+}
+
+/** ADDED (parity §9.25): a custom (OpenAI-compatible) provider of the user config. */
+export interface CustomProviderDTO {
+  id: string;
+  name: string;
+  baseURL?: string;
+  models: Array<{ id: string; name: string }>;
+}
+
 export interface AgentOption {
   id: string;
   name: string;
@@ -166,14 +250,106 @@ export type HostToWebview =
       childSessionID?: string;
     }
   /** ADDED: a permission request was answered or expired; drop it from the UI. */
-  | { type: 'permission-dismissed'; id: string };
+  | { type: 'permission-dismissed'; id: string }
+
+  /* ---------------------------------------------------------------- */
+  /* ADDED — model picker, usage, credentials, MCP, custom providers.  */
+  /* ---------------------------------------------------------------- */
+  /**
+   * ADDED (parity §9.4): the picker rows. Sent after every catalog refresh
+   * (`ready`, `relay-config`, `provider.updated`, `select-model`, …). The
+   * `catalog` message keeps its original shape for older clients.
+   */
+  | { type: 'models'; models: ModelOptionDTO[] }
+  /**
+   * ADDED (parity §9.4): persisted picker preferences (`ModelState` in
+   * `globalState`): favorites (newest first), recent (≤ 5, newest first),
+   * explicit visibility per `"provider/model"`, and the chosen variant per
+   * `"p/m"` (`undefined`/absent = Default).
+   */
+  | {
+      type: 'model-prefs';
+      favorites: Array<{ providerID: string; modelID: string }>;
+      recent: Array<{ providerID: string; modelID: string }>;
+      visibility: Record<string, 'show' | 'hide'>;
+      variants: Record<string, string>;
+    }
+  /**
+   * ADDED (parity §9.1 / §8.1): `GET /api/experimental/usage/limits`, values
+   * redacted of anything secret. `info: null` = this location is not signed in
+   * to an OpenCode Console workspace (the Go card then comes from the key).
+   * Refreshed on `ready`, on `open-usage`, on a budget-limit step failure and
+   * (throttled 10 s) when a run succeeds.
+   */
+  | { type: 'usage-limits'; info: UsageLimitsDTO | null; readAt: number }
+  /**
+   * ADDED (parity §9.17 / §5): `GET /api/mcp`. `status` is the server's
+   * `Mcp.Server.status.status`; `error` its message when the server is failed.
+   * Refreshed on `ready`, `list-mcp`, `mcp-toggle`, `mcp-signin`, `reload-config`
+   * and `mcp.status.changed`.
+   */
+  | { type: 'mcp'; servers: Array<{ name: string; status: string; error?: string; tools?: number; integrationID?: string }> }
+  /**
+   * ADDED (parity §9.15 / §6.8): the latest completed `todowrite` tool call of
+   * the session (before the revert boundary). Sent whenever the transcript
+   * changes; `items: []` clears the pill.
+   */
+  | { type: 'todos'; sessionID: string; items: Array<{ content: string; status: string }> }
+  /**
+   * ADDED (parity §9.16 / §6.9): changed files. `mode: 'turn'` is
+   * `GET /api/session/:id/diff` (the session's turns), `'working'` is
+   * `GET /api/vcs/diff {mode:'working', untracked:'folders'}` (the working tree).
+   * Answer to `refresh-diff`; `mode` is omitted for older clients.
+   */
+  | { type: 'diff'; sessionID: string; files: FileDiffDTO[]; mode?: 'turn' | 'working' }
+  /**
+   * ADDED (parity §9.16 / §6.5): the staged revert boundary of the session
+   * (`Session.Info.revert`), with the files the server would restore.
+   * `messageID` absent = nothing staged ("redo" is available/irrelevant).
+   */
+  | { type: 'revert'; sessionID: string; messageID?: string; files?: FileDiffDTO[] }
+  /**
+   * ADDED (parity §9.19 / §3.1): `GET /api/credential` summaries (never values)
+   * so the providers panel can activate / rename / remove an account.
+   */
+  | { type: 'credentials'; items: CredentialDTO[] }
+  /**
+   * ADDED (parity §9.25): the custom providers declared in the user's global
+   * OpenCode config document (`GET /api/config` → first `document` entry with a
+   * `path`). `baseURL` is `providers.<id>.settings.baseURL`.
+   */
+  | { type: 'custom-providers'; providers: CustomProviderDTO[] }
+  /**
+   * ADDED (parity §9.23 / §6.6): `GET …/context/usage` for the open session —
+   * the context meter's window plus the per-bucket breakdown. `usage` in
+   * `state` keeps working; this message adds the decomposition.
+   */
+  | {
+      type: 'context-usage';
+      sessionID: string;
+      usage: {
+        window: { measured: number; limit: number; compactionTrigger?: number; reserve?: number; lastOutput?: number; lastReasoning?: number; model?: string };
+        /** `label → tokens`, biggest first. */
+        buckets: Array<{ label: string; tokens: number }>;
+        estimatedTotal?: number;
+        cache?: { input?: number; cacheRead?: number; cacheWrite?: number };
+        compacted?: boolean;
+        compactionCount?: number;
+      };
+    };
 
 export type WebviewToHost =
   | { type: 'ready' }
   | { type: 'abort' }
   | { type: 'new-session' }
   | { type: 'select-session'; sessionID: string }
-  | { type: 'select-model'; providerID: string; modelID: string }
+  /**
+   * `select-model` — EXTENDED (parity §9.4): `variant` is a
+   * `ModelOptionDTO.variants` id; absent (or `'default'`) = no explicit effort.
+   * The host sends it in `POST /api/session/:id/model`, remembers it in
+   * `ModelState.variant` and pushes the model to `recent`.
+   */
+  | { type: 'select-model'; providerID: string; modelID: string; variant?: string }
   | { type: 'select-agent'; agent: string }
   | { type: 'add-context' }
   | { type: 'clear-context' }
@@ -242,6 +418,67 @@ export type WebviewToHost =
    * `reject` denies it.
    */
   | { type: 'permission-reply'; id: string; reply: 'once' | 'always' | 'reject'; sessionID?: string; message?: string };
+
+export type WebviewToHostParity =
+  /** ADDED (parity §9.4): favorite toggle; the host writes `ModelState` and re-sends `model-prefs`. */
+  | { type: 'toggle-favorite'; providerID: string; modelID: string }
+  /** ADDED (parity §9.4 / §2.6): explicit visibility writes ("Manage models"). */
+  | { type: 'set-model-visibility'; models: Array<{ providerID: string; modelID: string; visible: boolean }> }
+  /** ADDED (parity §9.4): the variant picked in the flyout; also sent in the next prompt's model. */
+  | { type: 'set-variant'; providerID: string; modelID: string; variant?: string }
+  /** ADDED (parity §9.13 / §6.3): rename; an empty title asks the server to regenerate it. */
+  | { type: 'rename-session'; sessionID: string; title: string }
+  /** ADDED (parity §9.13 / §6.1): archive toggle (`PATCH /api/session/:id { archived }`). */
+  | { type: 'archive-session'; sessionID: string; archived: boolean }
+  /** ADDED (parity §9.13 / §6.1): delete the session (and its children). */
+  | { type: 'delete-session'; sessionID: string }
+  /** ADDED (parity §9.13 / §6.4): fork; `before` = fork from before that message. */
+  | { type: 'fork-session'; sessionID: string; before?: string }
+  /** ADDED (parity §9.13 / §6.6): compact (`POST …/compact`). */
+  | { type: 'compact-session'; sessionID: string }
+  /** ADDED (parity §9.13 / §6.5): stage a revert at `messageID` (undo / "revert to here"). */
+  | { type: 'revert'; sessionID: string; messageID: string; files?: boolean }
+  /** ADDED (parity §9.13 / §6.5): `POST …/revert/clear` — restore everything. */
+  | { type: 'redo'; sessionID: string }
+  /** ADDED (parity §9.14): shell mode; the host runs `POST /api/session/:id/shell`. */
+  | { type: 'run-shell'; sessionID?: string; command: string }
+  /** ADDED (parity §9.16): refresh the review panel (`turn` = session diff, `working` = git working tree). */
+  | { type: 'refresh-diff'; sessionID?: string; mode?: 'turn' | 'working' }
+  /** ADDED (parity §9.16): open one changed file in the VS Code diff editor. */
+  | { type: 'open-diff'; path: string; mode?: 'turn' | 'working' }
+  /** ADDED (parity §9.13 / §6.10): write the transcript to disk via a save dialog. */
+  | { type: 'export-session'; sessionID: string }
+  /** ADDED (parity §9.17 / §5): connect or disconnect one MCP server. */
+  | { type: 'mcp-toggle'; server: string; enabled: boolean }
+  /** ADDED (parity §9.17 / §5): start the OAuth sign-in of a `needs_auth` MCP server. */
+  | { type: 'mcp-signin'; server: string }
+  /** ADDED (parity §9.17 / §5): ask for the MCP list (answer: `mcp`). */
+  | { type: 'list-mcp' }
+  /** ADDED (parity §9.1 / §8.1): ask for a fresh `usage-limits` (the host also polls on events). */
+  | { type: 'open-usage' }
+  /** ADDED (parity §9.13 / §4 `/reload`): `POST /api/location/reload`, then re-send every catalog. */
+  | { type: 'reload-config' }
+  /** ADDED (parity §9.19): make one credential the active account of its integration. */
+  | { type: 'credential-activate'; id: string; label?: string }
+  /** ADDED (parity §9.19): rename a credential (`PATCH /api/credential/:id { label }`). */
+  | { type: 'credential-rename'; id: string; label: string }
+  /** ADDED (parity §9.19): remove a credential (`DELETE /api/credential/:id`). */
+  | { type: 'credential-remove'; id: string; label?: string }
+  /**
+   * ADDED (parity §9.25): create or update a custom OpenAI-compatible provider
+   * in the user's global OpenCode config document, then `POST /api/location/reload`.
+   * `apiKey` (optional) is stored through the server key store
+   * (`POST /api/credential { integrationID: id, value: { type: 'key', key } }`)
+   * and never in the config document.
+   */
+  | {
+      type: 'save-custom-provider';
+      id: string;
+      name: string;
+      baseURL: string;
+      apiKey?: string;
+      models: Array<{ id: string; name: string }>;
+    };
 
 /** A form answer value, accepted by the connect endpoints. */
 export type FormFieldValue = string | number | boolean | string[];

@@ -15,6 +15,22 @@ export interface ModelRef {
   variant?: string;
 }
 
+/** ADDED (parity §2.4, §9.5): a reasoning-effort / thinking level of a model. */
+export interface ModelVariant {
+  id: string;
+  /** Opaque request settings; clients present the id, never interpret it. */
+  settings?: Record<string, unknown>;
+  headers?: Record<string, string>;
+  body?: Record<string, unknown>;
+}
+
+/** ADDED (parity §9.4, §9.5): price per 1M tokens, as `Model.Info.cost` reports it. */
+export interface ModelCost {
+  input: number;
+  output: number;
+  cache?: { read: number; write?: number };
+}
+
 export interface ModelInfo {
   id: string;
   modelID: string;
@@ -25,6 +41,16 @@ export interface ModelInfo {
   status?: string;
   enabled?: boolean;
   limit?: { context: number; output: number };
+  /** ADDED (parity): reasoning efforts (`GET /api/model` → `Model.Info.variants`). */
+  variants?: ModelVariant[];
+  /** ADDED (parity): price list; `input === 0` marks a free model (§2.2). */
+  cost?: ModelCost[];
+  /** ADDED (parity): release date, used by the visibility rule (§2.5). */
+  time?: { released?: number; created?: number; updated?: number };
+  /** ADDED (parity): what the model accepts (`capabilities.input`, §6.7 / §9.18). */
+  capabilities?: { input?: string[]; output?: string[]; tools?: boolean; temperature?: boolean };
+  /** ADDED (parity §2.7): `{ base, id, faster }` marks a fast/slow twin of another model. */
+  experimental?: { speed?: { base?: string; id?: string; faster?: boolean }; promotion?: unknown };
 }
 
 export interface AgentInfo {
@@ -156,6 +182,29 @@ export interface PermissionRequest {
   message?: string;
 }
 
+/**
+ * ADDED (parity §6.5): the *staged* revert boundary of a session
+ * (`Session.Info.revert`). `messageID` is the first message hidden by the
+ * revert; `files` the snapshot diff the server would restore.
+ */
+export interface SessionRevert {
+  messageID: string;
+  snapshot?: string;
+  files?: FileDiffInfo[];
+}
+
+/** ADDED (parity §6.9): one changed file (`FileDiff.Info`). */
+export interface FileDiffInfo {
+  file: string;
+  patch?: string;
+  additions?: number;
+  deletions?: number;
+  status?: 'added' | 'deleted' | 'modified' | 'renamed';
+  more?: boolean;
+  /** Some builds report the path as `path`; normalised by `diffFilesOf`. */
+  path?: string;
+}
+
 export interface SessionInfo {
   id: string;
   projectID: string;
@@ -166,6 +215,88 @@ export interface SessionInfo {
   time: { created: number; updated: number; archived?: number };
   outcome?: 'succeeded' | 'failed' | 'interrupted';
   location?: { directory: string };
+  /** ADDED (parity): the staged revert boundary, when one is staged. */
+  revert?: SessionRevert | null;
+  permissions?: unknown;
+}
+
+/** ADDED (parity §8.1): `UsageLimits.Info` as `GET /api/experimental/usage/limits` returns it. */
+export interface UsageMeter {
+  /** Consumed percentage, 0..100. */
+  percent: number;
+  limited: boolean;
+  /** Epoch milliseconds. */
+  resetsAt?: number;
+}
+
+export interface UsageBudgetModel {
+  providerID: string;
+  modelID: string;
+  name?: string;
+  spent?: number;
+}
+
+export interface UsageBudget {
+  id: string;
+  limit: number;
+  spent: number;
+  scope: 'each' | 'combined';
+  per: 'set' | 'model';
+  coverage: 'all' | 'models';
+  models?: UsageBudgetModel[];
+  vendors?: string[];
+  inputPriceAtLeast?: number;
+  picked?: boolean;
+  shared?: boolean;
+  resetsAt?: number;
+}
+
+export interface UsageLimitsInfo {
+  workspace?: { id: string; name?: string; usageURL?: string };
+  go?: { rolling?: UsageMeter; weekly?: UsageMeter; monthly?: UsageMeter };
+  budgets?: UsageBudget[];
+}
+
+/** ADDED (parity §3.1 / §9.19): one `GET /api/credential` entry, values excluded. */
+export interface CredentialSummary {
+  id: string;
+  integrationID: string;
+  label: string;
+  type: 'key' | 'oauth' | 'external' | 'command' | 'env';
+  active: boolean;
+}
+
+/** ADDED (parity §5): `GET /api/mcp` → `Mcp.Server`. */
+export interface McpServerInfo {
+  name: string;
+  status: {
+    status: 'connected' | 'pending' | 'disabled' | 'failed' | 'needs_auth';
+    error?: string;
+  };
+  title?: string;
+  integrationID?: string;
+  tools?: number;
+}
+
+/** ADDED (parity §9.25): one entry of `GET /api/config` (document or directory). */
+export interface ConfigDocumentEntry {
+  type: 'document';
+  path?: string;
+  info?: Record<string, unknown>;
+}
+
+export interface ConfigDirectoryEntry {
+  type: 'directory';
+  path?: string;
+  /** The server's answer for a directory entry is opaque to us. */
+  info?: unknown;
+}
+
+export type ConfigEntry = ConfigDocumentEntry | ConfigDirectoryEntry;
+
+/** ADDED (parity §2.1): `GET /api/command` entry, now with a human description. */
+export interface CommandInfoFull extends CommandInfo {
+  kind?: 'server' | 'client';
 }
 
 export interface TokenUsage {

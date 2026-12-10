@@ -4,9 +4,13 @@ import {
   CommandAttemptStatus,
   CommandBody,
   CommandInfo,
+  ConfigEntry,
+  CredentialSummary,
   Envelope,
+  FileDiffInfo,
   FileEntry,
   IntegrationInfo,
+  McpServerInfo,
   MessagesEnvelope,
   ModelInfo,
   OAuthAttempt,
@@ -17,6 +21,8 @@ import {
   SessionInfo,
   SessionsEnvelope,
   ServerEvent,
+  UsageLimitsInfo,
+  unwrap,
 } from './types';
 
 export interface ServerInfo {
@@ -184,14 +190,270 @@ export class OpenCodeClient {
     return payload?.interrupted === true;
   }
 
-  /** The server expects `{ model: { providerID, id } }`. */
-  async setSessionModel(sessionID: string, model: { id: string; providerID: string }): Promise<void> {
-    await this.request<unknown>('POST', `/api/session/${encodeURIComponent(sessionID)}/model`, { body: { model } });
+  /**
+   * The server expects `{ model: { providerID, id, variant? } }`.
+   * ADDED (parity §2.4): `variant` is a `Model.Info.variants[].id` (a
+   * reasoning effort); `undefined` or the `"default"` sentinel means "no
+   * explicit effort", which the server normalises itself.
+   */
+  async setSessionModel(sessionID: string, model: { id: string; providerID: string; variant?: string }): Promise<void> {
+    const body: Record<string, unknown> = { id: model.id, providerID: model.providerID };
+    if (model.variant !== undefined && model.variant !== '' && model.variant !== 'default') {
+      body.variant = model.variant;
+    }
+    await this.request<unknown>('POST', `/api/session/${encodeURIComponent(sessionID)}/model`, { body: { model: body } });
   }
 
   /** The server expects `{ agent: "<id>" }`. */
   async setSessionAgent(sessionID: string, agent: string): Promise<void> {
     await this.request<unknown>('POST', `/api/session/${encodeURIComponent(sessionID)}/agent`, { body: { agent } });
+  }
+
+
+  // ---------------------------------------------------------------------------
+  // ADDED (parity §9.3) — session mutations used by the client commands,
+  // the session menu, undo/redo and the review panel.
+
+  /**
+   * `PATCH /api/session/:id { title?, archived?, permissions? }` (§6.1, §6.3).
+   * An empty `title` asks the server to regenerate it from the transcript.
+   */
+  async patchSession(
+    sessionID: string,
+    patch: { title?: string; archived?: boolean; permissions?: unknown },
+  ): Promise<SessionInfo> {
+    const payload = await this.request<Envelope<SessionInfo>>('PATCH', `/api/session/${encodeURIComponent(sessionID)}`, { body: patch });
+    return unwrap<SessionInfo>(payload);
+  }
+
+  /** `POST /api/session/:id/fork { before? }` → the new (child) session (§6.4). */
+  async forkSession(sessionID: string, before?: string): Promise<SessionInfo> {
+    const payload = await this.request<Envelope<SessionInfo>>('POST', `/api/session/${encodeURIComponent(sessionID)}/fork`, {
+      body: { before: before ?? null },
+    });
+    return unwrap<SessionInfo>(payload);
+  }
+
+  /**
+   * `POST /api/session/:id/compact { id?, delivery? }` (§6.6). The server
+   * answers `204` and emits `session.compaction.*` while it summarises.
+   */
+  async compactSession(sessionID: string, body: { id?: string; delivery?: 'steer' | 'queue' } = {}): Promise<void> {
+    await this.request<void>('POST', `/api/session/${encodeURIComponent(sessionID)}/compact`, {
+      body: { id: body.id ?? null, delivery: body.delivery ?? null },
+    });
+  }
+
+  /**
+   * `POST /api/session/:id/revert/stage { messageID, files? }` (§6.5): stages
+   * a revert boundary. `files: false` leaves the working tree alone.
+   */
+  async stageRevert(sessionID: string, body: { messageID: string; files?: boolean }): Promise<void> {
+    await this.request<void>('POST', `/api/session/${encodeURIComponent(sessionID)}/revert/stage`, {
+      body: { messageID: body.messageID, files: body.files ?? null },
+    });
+  }
+
+  /** `POST /api/session/:id/revert/commit` (§6.5): discard what the revert hides. */
+  async commitRevert(sessionID: string): Promise<void> {
+    await this.request<void>('POST', `/api/session/${encodeURIComponent(sessionID)}/revert/commit`);
+  }
+
+  /** `POST /api/session/:id/revert/clear` (§6.5) — "redo": restores everything. */
+  async clearRevert(sessionID: string): Promise<void> {
+    await this.request<void>('POST', `/api/session/${encodeURIComponent(sessionID)}/revert/clear`);
+  }
+
+  /** `POST /api/experimental/session/:id/wait` (§6.5): blocks until the run ends. */
+  async waitSession(sessionID: string, options: { signal?: AbortSignal } = {}): Promise<void> {
+    await this.request<void>('POST', `/api/experimental/session/${encodeURIComponent(sessionID)}/wait`, { signal: options.signal });
+  }
+
+  /**
+   * `POST /api/session/:id/shell { command }` (§4, shell mode): the command is
+   * run by the server in the session's location and recorded as a transcript
+   * entry, exactly like typing `!cmd` in the desktop composer.
+   */
+  async runShell(sessionID: string, body: { command: string }): Promise<void> {
+    await this.request<void>('POST', `/api/session/${encodeURIComponent(sessionID)}/shell`, { body: { command: body.command } });
+  }
+
+  /** `GET /api/session/:id/diff` → `FileDiff.Info[]` of the turn (§6.9). */
+  async sessionDiff(sessionID: string, options: { from?: string; to?: string } = {}): Promise<FileDiffInfo[]> {
+    const payload = await this.request<Envelope<FileDiffInfo[]>>('GET', `/api/session/${encodeURIComponent(sessionID)}/diff`, {
+      query: { from: options.from, to: options.to },
+    });
+    return unwrap<FileDiffInfo[]>(payload) ?? [];
+  }
+
+  /**
+   * `GET /api/vcs/diff { mode, base?, untracked? }` (§6.9). `untracked` is a
+   * closed enum (`files` | `folders`); anything else makes the server answer
+   * `400 Expected Vcs.Untracked`, so the caller's value is validated here.
+   */
+  async vcsDiff(options: { mode?: 'working' | 'branch' | 'committed'; base?: string; untracked?: 'files' | 'folders' } = {}): Promise<FileDiffInfo[]> {
+    const untracked = options.untracked === 'files' || options.untracked === 'folders' ? options.untracked : 'folders';
+    const payload = await this.request<Envelope<FileDiffInfo[]>>('GET', '/api/vcs/diff', {
+      query: { mode: options.mode ?? 'working', base: options.base, untracked },
+    });
+    return unwrap<FileDiffInfo[]>(payload) ?? [];
+  }
+
+  /**
+   * `GET /api/experimental/session/:id/export?sanitize=` → `SessionTransfer.Data`
+   * (§6.10). Written to disk by the caller; never carries credentials.
+   */
+  async exportSession(sessionID: string, options: { sanitize?: boolean } = {}): Promise<unknown> {
+    const payload = await this.request<Envelope<unknown> | unknown>('GET', `/api/experimental/session/${encodeURIComponent(sessionID)}/export`, {
+      query: { sanitize: options.sanitize === false ? 'false' : 'true' },
+    });
+    return unwrap<unknown>(payload);
+  }
+
+  /** `POST /api/location/reload` (§4 `/reload`): re-reads config, agents, commands, MCP. */
+  async reloadLocation(): Promise<void> {
+    await this.request<void>('POST', '/api/location/reload');
+  }
+
+  // ---------------------------------------------------------------------------
+  // ADDED (parity §9.1, §9.2, §9.19, §9.23, §9.25) — usage, credentials,
+  // MCP, config documents and context usage.
+
+  /** `GET /api/experimental/usage/limits` (§8.1) — `null` when not signed in. */
+  async usageLimits(options: { signal?: AbortSignal } = {}): Promise<UsageLimitsInfo | null> {
+    const payload = await this.request<Envelope<UsageLimitsInfo | null>>('GET', '/api/experimental/usage/limits', { signal: options.signal });
+    const info = unwrap<UsageLimitsInfo | null>(payload);
+    return info && typeof info === 'object' ? info : null;
+  }
+
+  /**
+   * `GET /api/credential` (§8.2). The server returns credential **values** in
+   * clear; this method keeps only the non-secret summary (id, integration,
+   * label, type, active) so a caller can never accidentally log or forward a
+   * key. Use `opencodeGoKey()` for the one place a value is actually needed.
+   */
+  async listCredentials(): Promise<CredentialSummary[]> {
+    const raw = await this.rawCredentials();
+    return raw.map((entry) => ({
+      id: String(entry.id ?? ''),
+      integrationID: String(entry.integrationID ?? ''),
+      label: String(entry.label ?? entry.integrationID ?? ''),
+      type: credentialValueType(entry.value),
+      active: entry.active === true,
+    }));
+  }
+
+  /**
+   * ADDED (parity §9.2): the OpenCode key the Go gateway accepts — the active
+   * `integrationID === 'opencode'` credential of `type: 'key'`. The value is
+   * returned to the caller only; it is never logged and never leaves memory.
+   */
+  async opencodeGoKey(): Promise<string | undefined> {
+    const raw = await this.rawCredentials();
+    return opencodeKeyOf(raw);
+  }
+
+  /** Raw `GET /api/credential` list. SECRET: values must not be logged. */
+  private async rawCredentials(): Promise<Array<Record<string, any>>> {
+    const payload = await this.request<{ data?: unknown } | unknown[]>('GET', '/api/credential', { directory: null });
+    const data = Array.isArray(payload) ? payload : Array.isArray((payload as { data?: unknown })?.data) ? (payload as { data: unknown[] }).data : [];
+    return (data as unknown[]).filter((entry): entry is Record<string, any> => !!entry && typeof entry === 'object');
+  }
+
+  /** Store an API key (`POST /api/credential`, §9.25 / §9.19 — the server's key store). */
+  async createKeyCredential(integrationID: string, key: string, options: { label?: string; activate?: boolean } = {}): Promise<CredentialSummary | undefined> {
+    const payload = await this.request<Envelope<any>>('POST', '/api/credential', {
+      directory: null,
+      body: { integrationID, label: options.label, value: { type: 'key', key }, activate: options.activate ?? true },
+    });
+    const created = unwrap<any>(payload);
+    if (!created || typeof created !== 'object') {
+      return undefined;
+    }
+    return {
+      id: String(created.id ?? ''),
+      integrationID: String(created.integrationID ?? integrationID),
+      label: String(created.label ?? integrationID),
+      type: credentialValueType(created.value),
+      active: created.active === true,
+    };
+  }
+
+  /** `POST /api/credential/:id/activate` (§3.1 "Manage accounts"). */
+  async activateCredential(credentialID: string): Promise<void> {
+    await this.request<void>('POST', `/api/credential/${encodeURIComponent(credentialID)}/activate`, { directory: null });
+  }
+
+  /** `PATCH /api/credential/:id { label }`. */
+  async renameCredential(credentialID: string, label: string): Promise<void> {
+    await this.request<void>('PATCH', `/api/credential/${encodeURIComponent(credentialID)}`, { directory: null, body: { label } });
+  }
+
+  /** `DELETE /api/credential/:id`. */
+  async deleteCredential(credentialID: string): Promise<void> {
+    await this.request<void>('DELETE', `/api/credential/${encodeURIComponent(credentialID)}`, { directory: null });
+  }
+
+  /** `GET /api/mcp` (§5). */
+  async listMcp(): Promise<McpServerInfo[]> {
+    const payload = await this.request<Envelope<McpServerInfo[]>>('GET', '/api/mcp');
+    return unwrap<McpServerInfo[]>(payload) ?? [];
+  }
+
+  /** `POST /api/experimental/mcp/:server/connect` (enable, §5). */
+  async connectMcp(server: string): Promise<void> {
+    await this.request<void>('POST', `/api/experimental/mcp/${encodeURIComponent(server)}/connect`);
+  }
+
+  /** `POST /api/experimental/mcp/:server/disconnect` (disable for this run, §5). */
+  async disconnectMcp(server: string): Promise<void> {
+    await this.request<void>('POST', `/api/experimental/mcp/${encodeURIComponent(server)}/disconnect`);
+  }
+
+  /** `GET /api/config` (§3.2): the config documents of the location, highest precedence last. */
+  async listConfig(): Promise<ConfigEntry[]> {
+    const payload = await this.request<ConfigEntry[] | Envelope<ConfigEntry[]>>('GET', '/api/config');
+    const list = Array.isArray(payload) ? payload : unwrap<ConfigEntry[]>(payload);
+    return Array.isArray(list) ? list : [];
+  }
+
+  /**
+   * `GET /api/experimental/session/:id/context/usage` (§6.6, §9.23): the
+   * window, per-bucket prompt breakdown and cache statistics. The build on
+   * this machine returns a richer shape than the documented
+   * `SessionContextUsage.Info`; the whole body is passed through untouched and
+   * `contextUsageOf()` normalises what the meter needs.
+   */
+  async contextUsage(sessionID: string): Promise<Record<string, unknown> | undefined> {
+    const payload = await this.request<Envelope<Record<string, unknown>>>('GET', `/api/experimental/session/${encodeURIComponent(sessionID)}/context/usage`);
+    const data = unwrap<Record<string, unknown>>(payload);
+    return data && typeof data === 'object' ? data : undefined;
+  }
+
+  /** `GET /api/info → paths.tmp`, where uploads go (`<tmp>/uploads/<uuid>/`, §6.7). */
+  async paths(): Promise<{ tmp?: string } | undefined> {
+    const info = await this.info();
+    return (info as { paths?: { tmp?: string } }).paths;
+  }
+
+  /**
+   * `POST /api/experimental/fs/write?path=<path>` with a binary body (§6.7).
+   * Used for attachments the server cannot read from the shared filesystem.
+   */
+  async writeFileByPath(path: string, payload: Uint8Array): Promise<{ path?: string; bytes?: number } | undefined> {
+    const response = await this.fetchImpl(this.url('/api/experimental/fs/write', undefined, { path }), {
+      method: 'POST',
+      headers: { ...this.authHeaders(), 'content-type': 'application/octet-stream' },
+      body: payload as unknown as BodyInit,
+    });
+    if (!response.ok) {
+      throw await toError(response);
+    }
+    const text = await response.text();
+    if (text.trim() === '') {
+      return undefined;
+    }
+    return unwrap<{ path?: string; bytes?: number }>(JSON.parse(text));
   }
 
   async respondPermission(sessionID: string, requestID: string, decision: PermissionDecision, message?: string): Promise<void> {
@@ -363,6 +625,27 @@ export class OpenCodeClient {
     }
     await readEventStream(response.body, onEvent, signal);
   }
+}
+
+/** `value.type` of a credential entry, clamped to what the UI understands. */
+function credentialValueType(value: unknown): CredentialSummary['type'] {
+  const type = value && typeof value === 'object' ? (value as { type?: unknown }).type : undefined;
+  return type === 'oauth' || type === 'external' || type === 'command' || type === 'env' || type === 'key' ? type : 'key';
+}
+
+/**
+ * ADDED (parity §9.2): the OpenCode Go gateway key among `GET /api/credential`
+ * entries: the active `integrationID === 'opencode'` key credential. Active
+ * wins over inactive; the first active one is the key the server itself uses.
+ */
+export function opencodeKeyOf(entries: ReadonlyArray<Record<string, any>>): string | undefined {
+  const candidates = entries.filter(
+    (entry) => entry && entry.integrationID === 'opencode' && entry.value && typeof entry.value === 'object' && entry.value.type === 'key',
+  );
+  const keyed = candidates
+    .map((entry) => ({ active: entry.active === true, key: typeof entry.value.key === 'string' ? (entry.value.key as string) : '' }))
+    .filter((entry) => entry.key !== '');
+  return keyed.find((entry) => entry.active)?.key ?? keyed[0]?.key;
 }
 
 async function toError(response: Response): Promise<OpenCodeError> {
