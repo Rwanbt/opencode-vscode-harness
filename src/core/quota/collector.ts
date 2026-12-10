@@ -1,0 +1,605 @@
+/**
+ * Host-side quota collection: a 20 s poll into a snapshot the webview renders.
+ *
+ * Port of the collect/publish half of `dsh-model-quota-panel/index.js` (§5.2 of
+ * docs/spec-quota-accounts.md):
+ *
+ * - 20 s publish loop (the panel also refetches every 20 s);
+ * - Anthropic refreshed at most every 4 minutes (its endpoint rate-limits hard);
+ * - the last good reading per provider is served with `stale: true` for up to
+ *   20 minutes after a failed poll;
+ * - only `ok` cards are published; when none is, the `error` ones are, so the
+ *   panel can explain why it is empty (`visibleProviders`);
+ * - active first, then label;
+ * - the meter is `max(usedPct)` of the card serving the active model.
+ *
+ * Everything is injected (clock, fetch, filesystem, SecretStorage) so the
+ * whole loop is unit-tested against fixtures; `collectOnce` is the live entry.
+ */
+
+import type { QuotaKind, QuotaMessage, QuotaProvider, QuotaWindow } from '../../webview/protocolQuota';
+import { meterPercentOf, pickQuotaProvider, quotaKindOfModel } from '../../webview/protocolQuota';
+import { worstPercent } from './format';
+import { ADAPTERS, MissingCredential, providerShell, type AdapterContext, type AdapterResult } from './adapters';
+import {
+  ANTHROPIC_AUTH,
+  AUTH_SPECS,
+  CODEX_AUTH,
+  type AuthExtras,
+  type AuthSpec,
+} from './auth';
+import {
+  codexAccountIdFromTokens,
+  codexPlan,
+  isSubscriptionToken,
+  jwtExpiry,
+  openCodeAccessToken,
+  openCodeApiKey,
+  openCodeStoreKeys,
+  parseCodexCliDocument,
+  parseClaudeDocument,
+  parseOpenCodeAuth,
+  parseRecords,
+  parseRefs,
+  type ClaudeDocument,
+  type CodexCliDocument,
+  type OpenCodeAuthStore,
+} from './credentials';
+import type { FileSystemLike } from './files';
+import { anthropicQuota, codexQuota } from './adapters';
+import { ensureClaudeAccess, freshestCodexGrant } from './tokens';
+
+// ---------------------------------------------------------------------------
+// Configuration (also used by the account manager)
+// ---------------------------------------------------------------------------
+
+export const POLL_INTERVAL_MS = 20_000;
+export const ANTHROPIC_REFRESH_MS = 4 * 60_000;
+export const STALE_MAX_MS = 20 * 60_000;
+
+/** Every secret this feature may read; the extension reads them at most once per poll. */
+export type SecretStore = Pick<Map<string, string>, 'get'> & { get(key: string): string | undefined };
+
+export interface QuotaContext extends AuthExtras {
+  /** Epoch milliseconds. */
+  now: () => number;
+  /** Injected `fetch` (tests); the real one by default. */
+  fetchImpl?: typeof fetch;
+  /** Credential files. */
+  fs: FileSystemLike;
+  /** Where the OpenCode CLI credential store may live, most specific first. */
+  opencodeAuthPaths: string[];
+  /** `~/.codex/auth.json`. */
+  codexAuthPath: string;
+  /** `<configDir>/.credentials.json`, most specific first. */
+  claudeCredentialsPaths: string[];
+  /** `<DSH_HOME>/.credentials.yaml`. */
+  dshCredentialsPath: string;
+  /** VS Code SecretStorage read side. */
+  secrets?: { get(key: string): Promise<string | undefined> } | undefined;
+  /** Environment (`process.env` in the extension). */
+  env: NodeJS.ProcessEnv;
+  /** Stable OpenCode Go session id (`x-opencode-session`). */
+  sessionId?: string;
+  /**
+   * Persist a Claude grant the collector refreshed (Claude Code file + mirror).
+   * Without it the collector never refreshes: an unpersisted rotation would
+   * burn the refresh token.
+   */
+  onGrantRotated?: (kind: 'anthropic', oauth: { accessToken: string; refreshToken?: string; expiresAt?: number }) => Promise<void> | void;
+}
+
+// ---------------------------------------------------------------------------
+// Small helpers
+// ---------------------------------------------------------------------------
+
+/** Read every credential source once per poll. */
+export interface CredentialSources {
+  now: number;
+  opencode: OpenCodeAuthStore;
+  codexCli: CodexCliDocument | undefined;
+  claude: ClaudeDocument | undefined;
+  refs: Record<string, string>;
+  records: Record<string, { kind?: string; payload: Record<string, string> }>;
+  /** SecretStorage values, by key. */
+  secrets: Record<string, string | undefined>;
+}
+
+export async function readCredentialSources(ctx: QuotaContext): Promise<CredentialSources> {
+  const [opencodeText, refsText, ...rest] = await Promise.all([
+    firstExisting(ctx.fs, ctx.opencodeAuthPaths),
+    ctx.fs.read(ctx.dshCredentialsPath),
+    ctx.fs.read(ctx.codexAuthPath),
+    firstExisting(ctx.fs, ctx.claudeCredentialsPaths),
+  ]);
+  const codexText = rest[0];
+  const claudeText = rest[1];
+
+  const secrets: Record<string, string | undefined> = {};
+  if (ctx.secrets) {
+    const names = new Set<string>();
+    for (const spec of Object.values(AUTH_SPECS)) names.add(spec.secretKey);
+    names.add(ANTHROPIC_AUTH.secretKey);
+    names.add(CODEX_AUTH.secretKey);
+    for (const name of names) {
+      try {
+        const value = await ctx.secrets.get(name);
+        if (typeof value === 'string' && value !== '') secrets[name] = value;
+      } catch {
+        // SecretStorage unavailable: the other sources still work.
+      }
+    }
+  }
+
+  return {
+    now: ctx.now(),
+    opencode: parseOpenCodeAuth(opencodeText),
+    codexCli: parseCodexCliDocument(codexText),
+    claude: parseClaudeDocument(claudeText),
+    refs: parseRefs(refsText),
+    records: parseRecords(refsText),
+    secrets,
+  };
+}
+
+async function firstExisting(fs: FileSystemLike, paths: string[]): Promise<string | undefined> {
+  for (const path of paths) {
+    const text = await fs.read(path);
+    if (text !== undefined) return text;
+  }
+  return undefined;
+}
+
+/** SecretStorage, then environment, then the OpenCode store, then the DSH credential plane. */
+export function resolveKey(
+  spec: AuthSpec,
+  sources: CredentialSources,
+  env: NodeJS.ProcessEnv,
+): { key: string; source: 'secret-storage' | 'env' | 'opencode' | 'dsh' } | undefined {
+  const stored = sources.secrets[spec.secretKey];
+  if (typeof stored === 'string' && stored !== '') return { key: stored, source: 'secret-storage' };
+  for (const name of spec.envNames) {
+    const value = env[name];
+    if (typeof value === 'string' && value !== '') return { key: value, source: 'env' };
+  }
+  for (const storeKey of openCodeStoreKeys(spec.id, spec)) {
+    const entry = sources.opencode[storeKey];
+    const key = spec.kind === 'api-key' ? openCodeApiKey(entry) ?? openCodeAccessToken(entry) : openCodeAccessToken(entry);
+    if (key !== undefined) return { key, source: 'opencode' };
+  }
+  for (const name of spec.envNames) {
+    const ref = sources.refs[name];
+    if (typeof ref === 'string' && ref !== '') return { key: ref, source: 'dsh' };
+  }
+  for (const storeKey of openCodeStoreKeys(spec.id, spec)) {
+    const record = sources.records[storeKey] ?? sources.records[`llm-pi-ai/${storeKey}`];
+    const payload = record?.kind === 'grant' ? record.payload : undefined;
+    const key = payload?.access ?? payload?.key;
+    if (typeof key === 'string' && key !== '') return { key, source: 'dsh' };
+  }
+  return undefined;
+}
+
+/**
+ * The OpenCode store entry that holds a subscription credential: an `oauth`
+ * grant, or an `api` key typed into the same slot (an Anthropic API key placed
+ * on the OAuth route, which the adapter must refuse, not use).
+ */
+function subscriptionEntry(sources: CredentialSources, spec: AuthSpec): Record<string, any> | undefined {
+  for (const storeKey of openCodeStoreKeys(spec.id, spec)) {
+    const entry = sources.opencode[storeKey];
+    if (!entry || typeof entry !== 'object') continue;
+    if (entry.type !== 'oauth' && entry.type !== 'api') continue;
+    if (typeof (entry as { access?: unknown }).access === 'string' || typeof (entry as { key?: unknown }).key === 'string') {
+      return entry as Record<string, any>;
+    }
+  }
+  return undefined;
+}
+
+// ---------------------------------------------------------------------------
+// Credential resolution for the subscription families
+// ---------------------------------------------------------------------------
+
+export interface ClaudeCredential {
+  access: string;
+  plan: string | null;
+  source: 'secret-storage' | 'opencode' | 'claude-cli' | 'env';
+  expiresAt: number;
+}
+
+/**
+ * The Claude subscription token to call the usage endpoint with.
+ *
+ * Order: SecretStorage → OpenCode `anthropic` grant → Claude Code store →
+ * environment. The Claude Code store is refreshed (ten-minute margin) only when
+ * it is the source, and the refreshed grant is written back and mirrored into
+ * SecretStorage, exactly as `mirrorClaudeToken` keeps the store fresh.
+ */
+export async function resolveClaudeCredential(ctx: QuotaContext, sources: CredentialSources): Promise<ClaudeCredential | CliMissing> {
+  const stored = sources.secrets[ANTHROPIC_AUTH.secretKey];
+  if (typeof stored === 'string' && isSubscriptionToken(stored)) {
+    return { access: stored, plan: null, source: 'secret-storage', expiresAt: jwtExpiry(stored) };
+  }
+  const entry = subscriptionEntry(sources, ANTHROPIC_AUTH);
+  const entryAccess = entry ? openCodeAccessToken(entry as any) : undefined;
+  if (entry && typeof entryAccess === 'string' && entryAccess !== '') {
+    // A subscription grant, or a plain API key: `anthropicQuota` refuses the
+    // key without calling the endpoint, which is the DSH behaviour.
+    return {
+      access: entryAccess,
+      plan: typeof entry.subscriptionType === 'string' ? entry.subscriptionType : null,
+      source: 'opencode',
+      expiresAt: Number(entry.expires) > 0 ? Number(entry.expires) : jwtExpiry(entryAccess),
+    };
+  }
+  if (sources.claude) {
+    let doc = sources.claude;
+    if (!isSubscriptionToken(doc.oauth.accessToken)) return { missing: 'no Claude subscription token (sk-ant-oat) on this machine' };
+    try {
+      const next = await ensureClaudeAccess(doc, {
+        fetchImpl: ctx.fetchImpl,
+        now: sources.now,
+        persist: async (oauth) => {
+          // Rotating a refresh token without persisting it would invalidate the
+          // user's only grant, so persistence is required before the refresh.
+          if (ctx.onGrantRotated === undefined) throw new Error('no persistence hook for the refreshed Claude grant');
+          await ctx.onGrantRotated('anthropic', oauth);
+        },
+      });
+      doc = { ...doc, oauth: next };
+    } catch (error) {
+      // A refresh failure is not fatal while the access token is still valid.
+      const failed = error instanceof Error ? error.message : String(error);
+      if (doc.oauth.expiresAt !== undefined && doc.oauth.expiresAt <= sources.now) return { missing: `Claude token expired (refresh failed: ${failed})` };
+    }
+    return {
+      access: doc.oauth.accessToken,
+      plan: doc.oauth.subscriptionType ?? null,
+      source: 'claude-cli',
+      expiresAt: doc.oauth.expiresAt ?? jwtExpiry(doc.oauth.accessToken),
+    };
+  }
+  for (const name of ANTHROPIC_AUTH.envNames) {
+    const value = ctx.env[name];
+    if (typeof value === 'string' && value !== '') return { access: value, plan: null, source: 'env', expiresAt: 0 };
+  }
+  return { missing: 'no Claude subscription found (sign in, or run `claude auth login`)' };
+}
+
+export interface CodexCredential {
+  access: string;
+  accountId: string | null;
+  plan: string | null;
+  source: 'opencode' | 'codex-cli' | 'secret-storage';
+  expiresAt: number;
+  /** The freshest grant was the CLI file, and OpenCode's entry is older/absent. */
+  needsSync: boolean;
+}
+
+/** The freshest Codex grant (§3.2 "freshest wins"), plus whether OpenCode lags behind. */
+export function resolveCodexCredential(sources: CredentialSources): CodexCredential | CliMissing {
+  const stored = sources.secrets[CODEX_AUTH.secretKey];
+  const entry = codexOAuthEntry(sources);
+  const entryAccess = entry ? openCodeAccessToken(entry as any) : undefined;
+  const freshest = freshestCodexGrant(
+    entry && entryAccess !== undefined
+      ? { access: entryAccess, refresh: entry.refresh, expires: Number(entry.expires), accountId: typeof entry.accountId === 'string' ? entry.accountId : undefined }
+      : undefined,
+    sources.codexCli,
+    sources.now,
+  );
+  const secretGrant = isSubscriptionToken(stored) || (typeof stored === 'string' && stored.split('.').length === 3) ? stored : undefined;
+  if (freshest && (secretGrant === undefined || freshest.expiresHint >= jwtExpiry(secretGrant))) {
+    const source = freshest.source === 'codex-cli' ? 'codex-cli' : entryAccess !== undefined ? 'opencode' : 'codex-cli';
+    return {
+      access: freshest.grant.access,
+      accountId: freshest.grant.accountId ?? codexAccountIdFromTokens(sources.codexCli?.tokens) ?? null,
+      plan: codexPlan(sources.codexCli?.tokens.id_token) ?? codexPlan(freshest.grant.access),
+      source,
+      expiresAt: freshest.expiresHint,
+      needsSync: freshest.source === 'codex-cli' && entryAccess !== freshest.grant.access,
+    };
+  }
+  if (secretGrant !== undefined) {
+    return {
+      access: secretGrant,
+      accountId: codexAccountIdFromTokens({ access_token: secretGrant }),
+      plan: codexPlan(secretGrant),
+      source: 'secret-storage',
+      expiresAt: jwtExpiry(secretGrant),
+      needsSync: false,
+    };
+  }
+  return { missing: 'no Codex/ChatGPT login found (sign in, or run `codex login`)' };
+}
+
+export interface CliMissing {
+  missing: string;
+}
+
+function isMissing(value: unknown): value is CliMissing {
+  return typeof value === 'object' && value !== null && typeof (value as CliMissing).missing === 'string';
+}
+
+/** The OpenCode entry that can hold a ChatGPT grant (an `oauth` entry only). */
+function codexOAuthEntry(sources: CredentialSources): Record<string, any> | undefined {
+  for (const storeKey of openCodeStoreKeys(CODEX_AUTH.id, CODEX_AUTH)) {
+    const entry = sources.opencode[storeKey];
+    if (entry && typeof entry === 'object' && entry.type === 'oauth' && typeof entry.access === 'string') return entry as Record<string, any>;
+  }
+  return undefined;
+}
+
+// ---------------------------------------------------------------------------
+// Collector
+// ---------------------------------------------------------------------------
+
+interface GoodReading {
+  at: number;
+  readAt: string;
+  entry: QuotaProvider;
+}
+
+export interface CollectorOptions {
+  /** Catalog provider label used when a card has none. */
+  labelOf?: (kind: QuotaKind) => string;
+  /** Model ids per OpenCode provider (used to keep empty cards informative). */
+  catalogModels?: (providerID: string) => number | undefined;
+}
+
+export class QuotaCollector {
+  private readonly good = new Map<string, GoodReading>();
+  private readonly context: QuotaContext;
+  private readonly options: CollectorOptions;
+  private last: QuotaMessage | undefined;
+
+  constructor(context: QuotaContext, options: CollectorOptions = {}) {
+    this.context = context;
+    this.options = options;
+  }
+
+  /** Last snapshot (served while a poll is in flight). */
+  snapshot(): QuotaMessage | undefined {
+    return this.last;
+  }
+
+  /** Seed the cache from a persisted snapshot so cards survive an extension restart. */
+  seed(message: QuotaMessage | undefined): void {
+    const providers = Array.isArray(message?.providers) ? message.providers : [];
+    const now = this.context.now();
+    for (const provider of providers) {
+      if (!provider || typeof provider.id !== 'string' || !Array.isArray(provider.windows)) continue;
+      // A seeded card is only kept for the stale window; otherwise a restart would
+      // resurrect a reading from days ago.
+      if (now - Date.parse(provider.readAt ?? '') > STALE_MAX_MS) continue;
+      this.good.set(provider.id, {
+        at: Date.parse(provider.readAt ?? '') || now,
+        readAt: provider.readAt ?? new Date(now).toISOString(),
+        entry: { ...provider, stale: false },
+      });
+    }
+  }
+
+  /** One collection pass; `active` is the model of the conversation currently shown. */
+  async collect(active?: { providerID?: string; modelID?: string }): Promise<QuotaMessage> {
+    const ctx = this.context;
+    const sources = await readCredentialSources(ctx);
+    const activeKind = quotaKindOfModel(active?.providerID, active?.modelID);
+    const kinds = this.kindsToCollect(sources, activeKind);
+
+    const entries: QuotaProvider[] = [];
+    for (const kind of kinds) {
+      const entry = await this.describe(kind, sources);
+      if (entry) entries.push(entry);
+    }
+
+    // Only cards that answer are published; when none does, the failures are,
+    // so the panel can say why it is empty. A vendor that answered without a
+    // percentage (a balance-only account, an API key with no quota endpoint) is
+    // an answer too: it is published with its reason instead of vanishing.
+    const ok = entries.filter((entry) => entry.status === 'ok');
+    const visible = ok.length > 0 ? ok : entries.filter((entry) => entry.status === 'error');
+    visible.sort((a, b) => {
+      const aActive = a.kind === activeKind ? 1 : 0;
+      const bActive = b.kind === activeKind ? 1 : 0;
+      if (aActive !== bActive) return bActive - aActive;
+      return a.label.localeCompare(b.label);
+    });
+
+    const activeProvider = pickQuotaProvider(visible, active);
+    const message: QuotaMessage = {
+      type: 'quota',
+      providers: visible,
+      activeProviderID: activeProvider?.id,
+      generatedAt: new Date(sources.now).toISOString(),
+    };
+    const meter = meterPercentOf(activeProvider);
+    if (meter !== undefined) message.meterPct = meter;
+    this.last = message;
+    return message;
+  }
+
+  /**
+   * Which families to poll.
+   *
+   * The six key-based vendors are all polled: with no credential the adapter
+   * answers `MissingCredential` and the card is not published, exactly like the
+   * DSH plugin, where "an instance with no key is not published at all". The two
+   * subscription families are polled when any of their stores exists (the DSH
+   * `claudeCliQuota`/`codexCliQuota` cards, which appear without a profile).
+   */
+  private kindsToCollect(sources: CredentialSources, activeKind: QuotaKind | undefined): QuotaKind[] {
+    const kinds: QuotaKind[] = [];
+    for (const kind of Object.keys(AUTH_SPECS) as Array<Exclude<QuotaKind, 'anthropic' | 'openai-codex'>>) {
+      kinds.push(kind);
+    }
+    const subscription: QuotaKind[] = ['anthropic', 'openai-codex'];
+    for (const kind of subscription) {
+      if (this.hasCredential(kind, sources)) kinds.push(kind);
+    }
+    if (activeKind && !kinds.includes(activeKind)) kinds.push(activeKind);
+    return kinds;
+  }
+
+  /** Whether a subscription family still needs to be measured at all. */
+  private hasCredential(kind: QuotaKind, sources: CredentialSources): boolean {
+    if (kind === 'anthropic') {
+      const stored = sources.secrets[ANTHROPIC_AUTH.secretKey];
+      return (
+        isSubscriptionToken(stored) ||
+        subscriptionEntry(sources, ANTHROPIC_AUTH) !== undefined ||
+        sources.claude !== undefined ||
+        ANTHROPIC_AUTH.envNames.some((name) => (this.context.env[name] ?? '') !== '')
+      );
+    }
+    if (kind === 'openai-codex') {
+      // An API key is not a ChatGPT subscription: only a grant (or a CLI file) counts.
+      return codexOAuthEntry(sources) !== undefined || sources.codexCli !== undefined;
+    }
+    // A key-based vendor is always polled: without a key the adapter answers
+    // `MissingCredential` and nothing is published.
+    const spec = AUTH_SPECS[kind as Exclude<QuotaKind, 'anthropic' | 'openai-codex'>];
+    return spec !== undefined;
+  }
+
+  /** One card: cache policy, adapter, stale fallback, finalisation. */
+  private async describe(kind: QuotaKind, sources: CredentialSources): Promise<QuotaProvider | undefined> {
+    const label = this.options.labelOf?.(kind) ?? DEFAULT_LABELS[kind];
+    const cached = this.good.get(kind);
+    const refreshMs = kind === 'anthropic' ? ANTHROPIC_REFRESH_MS : 0;
+    if (cached && refreshMs > 0 && sources.now - cached.at < refreshMs) {
+      return finalize(cached.entry, kind, cached.readAt, true, cached.entry.plan ?? null);
+    }
+
+    let entry: QuotaProvider | undefined;
+    try {
+      entry = await this.measure(kind, sources, label);
+    } catch (error) {
+      entry = { ...providerShell(kind, label, kind), status: 'error', reason: error instanceof Error ? error.message : String(error) };
+    }
+
+    if (entry && entry.status === 'ok') {
+      const readAt = new Date(sources.now).toISOString();
+      this.good.set(kind, { at: sources.now, readAt, entry: clone(entry) });
+      return finalize(entry, kind, readAt, false, entry.plan ?? null);
+    }
+    if (cached && sources.now - cached.at < STALE_MAX_MS) {
+      return finalize(cached.entry, kind, cached.readAt, true, cached.entry.plan ?? null);
+    }
+    return entry ? finalize(entry, kind, null, false, entry.plan ?? null) : undefined;
+  }
+
+  private async measure(kind: QuotaKind, sources: CredentialSources, label: string): Promise<QuotaProvider | undefined> {
+    const ctx: AdapterContext = { fetchImpl: this.context.fetchImpl, sessionId: this.context.sessionId };
+    const shell = { ...providerShell(kind, label, kind) };
+
+    let result: AdapterResult | undefined;
+    try {
+      result = await this.measureWith(kind, sources, ctx);
+    } catch (error) {
+      // No credential: the vendor is not published at all (DSH rule).
+      if (error instanceof MissingCredential) return undefined;
+      throw error;
+    }
+    if (!result) return undefined;
+    return applyResult(shell, result);
+  }
+
+  private async measureWith(kind: QuotaKind, sources: CredentialSources, ctx: AdapterContext): Promise<AdapterResult | undefined> {
+    if (kind === 'anthropic') {
+      // Precedence of docs §5.1: SecretStorage, then OpenCode, then the Claude
+      // Code store, then the environment; an API key is refused by the adapter.
+      const spec = ANTHROPIC_AUTH;
+      const stored = sources.secrets[spec.secretKey];
+      if (typeof stored === 'string' && stored !== '') return anthropicQuota({ access: stored }, ctx);
+      const entry = subscriptionEntry(sources, spec);
+      const entryAccess = entry ? openCodeAccessToken(entry as any) : undefined;
+      if (typeof entryAccess === 'string' && entryAccess !== '') {
+        const plan = typeof entry?.subscriptionType === 'string' ? entry.subscriptionType : null;
+        return anthropicQuota({ access: entryAccess, plan }, ctx);
+      }
+      const credential = await resolveClaudeCredential(this.context, sources);
+      if (isMissing(credential)) return { status: 'unavailable', reason: credential.missing };
+      const result = await anthropicQuota(credential, ctx);
+      if (result.status === 'ok') result.mapping.plan = result.mapping.plan ?? credential.plan;
+      return result;
+    }
+    if (kind === 'openai-codex') {
+      const credential = resolveCodexCredential(sources);
+      if (isMissing(credential)) return { status: 'unavailable', reason: credential.missing };
+      const result = await codexQuota({ access: credential.access, accountId: credential.accountId }, ctx);
+      if (result.status === 'ok') result.mapping.plan = result.mapping.plan ?? credential.plan;
+      return result;
+    }
+    const spec = AUTH_SPECS[kind as Exclude<QuotaKind, 'anthropic' | 'openai-codex'>];
+    const resolved = resolveKey(spec, sources, this.context.env);
+    const adapter = ADAPTERS[kind];
+    if (!adapter) return undefined;
+    if (!resolved) throw new MissingCredential();
+    return adapter(resolved.key, ctx);
+  }
+}
+
+const DEFAULT_LABELS: Record<QuotaKind, string> = {
+  'opencode-go': 'OpenCode Go',
+  anthropic: 'Claude',
+  'openai-codex': 'Codex (ChatGPT)',
+  minimax: 'MiniMax',
+  zai: 'Z.ai (GLM)',
+  'github-copilot': 'GitHub Copilot',
+  openrouter: 'OpenRouter',
+  moonshot: 'Moonshot / Kimi',
+};
+
+function clone(entry: QuotaProvider): QuotaProvider {
+  return { ...entry, windows: (entry.windows ?? []).map((window: QuotaWindow) => ({ ...window })) };
+}
+
+/** `applyMapping` of the DSH plugin: an empty `ok` card becomes `unavailable`. */
+export function applyResult(shell: QuotaProvider, result: AdapterResult): QuotaProvider {
+  if (result.status !== 'ok') {
+    return { ...shell, status: result.status, reason: result.reason, windows: [] };
+  }
+  const { mapping } = result;
+  const entry: QuotaProvider = { ...shell, windows: mapping.windows.map((window) => ({ ...window })) };
+  if (mapping.plan !== undefined) entry.plan = mapping.plan;
+  if (mapping.reason) {
+    entry.status = 'unavailable';
+    entry.reason = mapping.reason;
+  }
+  if (entry.windows.length === 0 && entry.status === 'ok') {
+    entry.status = 'unavailable';
+    entry.reason = entry.reason ?? 'The provider returned no window';
+  }
+  return entry;
+}
+
+function finalize(
+  entry: QuotaProvider,
+  kind: QuotaKind,
+  readAt: string | null,
+  stale: boolean,
+  plan: string | null,
+): QuotaProvider {
+  return {
+    ...clone(entry),
+    id: entry.id || kind,
+    kind,
+    plan: entry.plan ?? plan,
+    stale,
+    readAt,
+  };
+}
+
+/** Convenience: one collection pass with a fresh context. */
+export async function collectOnce(
+  context: QuotaContext,
+  active?: { providerID?: string; modelID?: string },
+  options: CollectorOptions = {},
+): Promise<QuotaMessage> {
+  return new QuotaCollector(context, options).collect(active);
+}
+
+/** Worst utilisation of a card (exported for the UI tests). */
+export { worstPercent };
