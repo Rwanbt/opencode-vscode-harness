@@ -620,6 +620,11 @@ window.addEventListener('message', (event: MessageEvent<Incoming>) => {
       if (m.phase === 'done') store.accountStatus.delete(m.kind); else store.accountStatus.set(m.kind, m);
       refreshSheet('providers');
       return;
+    case 'client-command': {
+      const c = COMMANDS.find((x) => x.name === m.name);
+      c?.run(m.args ?? '');
+      return;
+    }
     case 'mcp':
       store.mcp = m.servers ?? []; refreshSheet('mcp');
       return;
