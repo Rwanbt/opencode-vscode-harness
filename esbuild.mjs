@@ -63,6 +63,7 @@ const testConfig = {
     'src/core/modelPrefs.test.ts',
     'src/core/customProviders.test.ts',
     'src/core/parity.test.ts',
+    'src/core/prefs.test.ts',
     'src/core/permissions.test.ts',
     // Quota + subscription accounts (docs/spec-quota-accounts.md).
     'src/core/quota/format.test.ts',
