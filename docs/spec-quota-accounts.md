@@ -37,6 +37,14 @@ name* is stored in the profile and the secret stays in the credential plane.
 
 ## 2. OAuth flows
 
+> **Secrets policy for this document.** The OAuth `client_id` values quoted below are *public* application
+> identifiers (RFC 6749 §2.2): they identify the app, they carry no authority, and they are already present in
+> the shipped `dist/extension.js` and in third-party CLI binaries, so writing them here leaks nothing. A
+> `client_secret` for a public/native client is likewise non-confidential by design. **Tokens are different.**
+> No `access_token`, `refresh_token`, `id_token`, authorization `code`, PKCE `code_verifier`, session cookie or
+> machine-specific tunnel route may ever be committed: this document describes their *shapes* only, and
+> `scripts/check-no-secrets.mjs` fails the build if a real one appears. See `SECURITY.md`.
+
 ### 2.1 Anthropic / Claude (Pro/Max subscription)
 
 Two independent implementations exist; they differ in the authorize host and redirect URI.

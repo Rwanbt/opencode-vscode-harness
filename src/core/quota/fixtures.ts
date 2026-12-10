@@ -62,6 +62,8 @@ export const COPILOT_USER = {
   },
 };
 
+// Not a credential: a placeholder standing in for the short-lived token the
+// Copilot token-exchange endpoint returns (shape only, never a live value).
 export const COPILOT_TOKEN_EXCHANGE = { token: 'copilot-short-lived', expires_at: 1797335210 };
 
 export const ZAI_LIMIT_OK = {

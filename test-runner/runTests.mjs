@@ -36,12 +36,27 @@ const RUN_TIMEOUT_MS = Number(process.env.OPENCODE_TEST_TIMEOUT ?? 8 * 60 * 1000
 
 const log = (message) => console.log(`[runTests] ${message}`);
 
+/**
+ * Finds an executable on PATH without a shell (`sh -c` does not exist on
+ * Windows). On Windows the PATHEXT extensions are tried, so `code` resolves to
+ * `code.cmd`, which is what VS Code installs there.
+ */
 function which(binary) {
-  try {
-    return execFileSync('sh', ['-c', `command -v ${binary}`], { encoding: 'utf8' }).trim() || undefined;
-  } catch {
-    return undefined;
+  const isWindows = process.platform === 'win32';
+  const extensions = isWindows ? (process.env.PATHEXT ?? '.COM;.EXE;.BAT;.CMD').split(';').filter(Boolean) : [''];
+  const directories = (process.env.PATH ?? '').split(isWindows ? ';' : ':').filter(Boolean);
+  const hasSeparator = binary.includes('/') || binary.includes('\\');
+  for (const directory of hasSeparator ? [''] : directories) {
+    for (const extension of extensions) {
+      const candidate = hasSeparator ? binary : join(directory, binary + extension);
+      try {
+        if (statSync(candidate).isFile()) return candidate;
+      } catch {
+        continue;
+      }
+    }
   }
+  return undefined;
 }
 
 function isNativeExecutable(path) {
@@ -67,11 +82,14 @@ export function resolveCodeBinary(override) {
   if (!script) {
     return undefined;
   }
-  let target;
-  try {
-    target = execFileSync('readlink', ['-f', script], { encoding: 'utf8' }).trim();
-  } catch {
-    target = script;
+  let target = script;
+  if (process.platform !== 'win32') {
+    // `readlink -f` is a GNU/BSD utility; it does not exist on Windows.
+    try {
+      target = execFileSync('readlink', ['-f', script], { encoding: 'utf8' }).trim();
+    } catch {
+      target = script;
+    }
   }
   const candidates = [target, resolve(dirname(target), '..', 'code'), resolve(dirname(target), '..', '..', 'code')];
   return candidates.find((candidate) => existsSync(candidate) && isNativeExecutable(candidate));
@@ -86,12 +104,13 @@ function prepareDisplay() {
   if (xvfb) {
     const number = 90 + Math.floor(Math.random() * 9);
     const display = `:${number}`;
-    const socket = `/tmp/.X11-unix/X${number}`;
+    const socket = join('/tmp', '.X11-unix', `X${number}`);
     const child = spawn(xvfb, [display, '-screen', '0', '1600x1200x24', '-nolisten', 'tcp'], { detached: true, stdio: 'ignore' });
     child.unref();
     const deadline = Date.now() + 10_000;
+    // Busy-wait in-process: `sleep` is not an executable on Windows.
     while (!existsSync(socket) && Date.now() < deadline) {
-      execFileSync('sleep', ['0.2']);
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 200);
     }
     if (!existsSync(socket)) {
       child.kill('SIGKILL');
@@ -296,14 +315,67 @@ function renderReport(label, report) {
   return { failed: report.failed ?? 1, passed: report.passed ?? 0, skipped: report.skipped ?? 0 };
 }
 
+/**
+ * CI skip contract.
+ *
+ * The integration suite launches a real VS Code Electron window, so it needs a
+ * display (Xvfb on Linux) and an Electron build. On a machine that cannot
+ * possibly satisfy either (a Windows runner, a headless container without
+ * Xvfb, a checkout without VS Code), the run is *skipped* with exit code 0 and
+ * a GitHub `::notice::` annotation, instead of failing CI on an environment
+ * limitation. Set `OPENCODE_REQUIRE_INTEGRATION=1` to turn a skip into a
+ * failure (use it on the one job that is supposed to run the suite).
+ */
+function skip(reason) {
+  log(`SKIP: ${reason}`);
+  if (process.env.GITHUB_ACTIONS) {
+    console.log(`::notice title=Integration tests skipped::${reason}`);
+  }
+  if (process.env.OPENCODE_REQUIRE_INTEGRATION === '1') {
+    console.error(`[runTests] OPENCODE_REQUIRE_INTEGRATION=1 and the environment cannot run the suite: ${reason}`);
+    process.exit(1);
+  }
+  process.exit(0);
+}
+
+/** Returns a skip reason when this machine cannot host the GUI, else undefined. */
+function cannotRun() {
+  if (process.platform === 'win32') {
+    return 'Windows: the suite needs an X display and the Electron build layout the runner drives';
+  }
+  const executable = resolveCodeBinary(process.env.OPENCODE_VSCODE_PATH);
+  if (!executable) {
+    return 'could not resolve the VS Code Electron binary behind `code` (set OPENCODE_VSCODE_PATH)';
+  }
+  if (process.platform === 'linux' && (!process.env.DISPLAY || process.env.DISPLAY.trim() === '')) {
+    if (!which('Xvfb') && !which('xvfb-run')) {
+      return 'no DISPLAY and no xvfb (apt install xvfb) — headless Linux without a virtual display';
+    }
+  }
+  return undefined;
+}
+
 async function main() {
+  if (process.env.OPENCODE_SKIP_INTEGRATION === '1') {
+    skip('OPENCODE_SKIP_INTEGRATION=1');
+  }
+  const refused = cannotRun();
+  if (refused) {
+    skip(refused);
+  }
   const executable = resolveCodeBinary(process.env.OPENCODE_VSCODE_PATH);
   if (!executable) {
     throw new Error('Could not resolve the VS Code Electron binary behind `code`; set OPENCODE_VSCODE_PATH.');
   }
   log(`VS Code executable: ${executable}`);
   log(`extension under test: ${repoRoot}`);
-  const display = prepareDisplay();
+  let display;
+  try {
+    display = prepareDisplay();
+  } catch (error) {
+    skip(`${error instanceof Error ? error.message : String(error)}`);
+    return;
+  }
   log(`display: ${display.label}`);
 
   log(`per-launch timeout: ${RUN_TIMEOUT_MS}ms`);

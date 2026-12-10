@@ -1,0 +1,172 @@
+name: CI
+
+# Typecheck + unit tests + build + package on all three desktop platforms, plus
+# the security jobs (secret scan of the tree and of the whole history, and a
+# payload check of the produced .vsix).
+#
+# Integration tests need a real VS Code Electron window. They run on Linux
+# behind Xvfb, and are SKIPPED (not failed) where no display/Electron can exist
+# (Windows, macOS runners). See docs/CROSS-PLATFORM.md.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  # Keep pnpm and the test runner quiet and deterministic on every OS.
+  CI: 'true'
+  NODE_OPTIONS: '--no-warnings'
+
+jobs:
+  # ---------------------------------------------------------------------------
+  # Cross-platform: typecheck, unit tests, build, package, verify the payload.
+  # ---------------------------------------------------------------------------
+  build:
+    name: build (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: pnpm
+
+      - name: Install
+        run: pnpm install --frozen-lockfile
+
+      - name: Typecheck
+        run: pnpm run typecheck
+
+      - name: Unit tests
+        run: pnpm run test:unit
+
+      - name: Production build
+        run: pnpm run build:prod
+
+      - name: Package
+        run: pnpm exec vsce package --no-dependencies --allow-missing-repository --out opencode-harness.vsix
+
+      # `unzip` is used by scripts/verify-package.mjs; Windows runners have it
+      # via Git for Windows, macOS and Linux ship it.
+      - name: Verify packaged payload
+        run: node scripts/verify-package.mjs opencode-harness.vsix
+
+      - name: Upload package
+        if: matrix.os == 'ubuntu-latest'
+        uses: actions/upload-artifact@v4
+        with:
+          name: vsix
+          path: opencode-harness.vsix
+          retention-days: 7
+
+  # ---------------------------------------------------------------------------
+  # Security: the tree, then every commit in history. A hit fails the job.
+  # ---------------------------------------------------------------------------
+  secrets:
+    name: secret scan
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # Full history is required by the --git mode.
+          fetch-depth: 0
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Scan the working tree
+        run: node scripts/check-no-secrets.mjs
+
+      - name: Scan the whole git history
+        run: node scripts/check-no-secrets.mjs --git
+
+      # On a pull request, also scan only the commits the PR adds, so the x
+      # report points at the offending change rather than at old commits.
+      - name: Scan the commits introduced by this PR
+        if: github.event_name == 'pull_request'
+        run: node scripts/check-no-secrets.mjs --git --range "origin/${{ github.base_ref }}..HEAD"
+
+  # ---------------------------------------------------------------------------
+  # Integration: real VS Code, Linux only, Xvfb. Skips cleanly elsewhere.
+  # ---------------------------------------------------------------------------
+  integration:
+    name: integration (linux, xvfb)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: pnpm
+
+      - name: Install
+        run: pnpm install --frozen-lockfile
+
+      # VS Code's renderer needs the usual Electron shared libraries.
+      - name: Install xvfb and Electron runtime libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            xvfb libnss3 libatk1.0-0 libatk-bridge2.0-0 libcups2 libdrm2 \
+            libxkbcommon0 libxcomposite1 libxdamage1 libxfixes3 libxrandr2 \
+            libgbm1 libasound2t64 libpango-1.0-0 libcairo2
+
+      - name: Integration tests (headless)
+        env:
+          DISPLAY: ':99'
+          OPENCODE_TEST_TIMEOUT: '600000'
+          # No live model round-trip in CI: there is no signed-in provider.
+          OPENCODE_SKIP_SECTIONS: 'model'
+        run: |
+          Xvfb :99 -screen 0 1600x1200x24 -nolisten tcp &
+          sleep 2
+          pnpm run test:integration
+
+      - name: Upload integration reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: integration-reports
+          path: test-artifacts/**/report-*.json
+          retention-days: 7
+          if-no-files-found: ignore
+
+  # A single required check that stays green when a platform job legitimately
+  # skipped work, so branch protection does not need to enumerate the matrix.
+  ci-ok:
+    name: ci-ok
+    if: always()
+    needs: [build, secrets, integration]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Every required job succeeded
+        run: |
+          echo "build:       ${{ needs.build.result }}"
+          echo "secrets:     ${{ needs.secrets.result }}"
+          echo "integration: ${{ needs.integration.result }}"
+          for result in "${{ needs.build.result }}" "${{ needs.secrets.result }}" "${{ needs.integration.result }}"; do
+            if [ "$result" != "success" ]; then
+              echo "::error::required job did not succeed ($result)"
+              exit 1
+            fi
+          done

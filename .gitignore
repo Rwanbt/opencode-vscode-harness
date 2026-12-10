@@ -1,15 +1,48 @@
+# --- Build output -----------------------------------------------------------
 node_modules/
 dist/
 dist-test/
 out/
+lib/
+*.tsbuildinfo
+
+# --- Packages and test runs -------------------------------------------------
 *.vsix
 .vscode-test/
 .vscode-test-web/
 coverage/
-*.log
-.DS_Store
-.env
-*.tsbuildinfo
-lib/
 
+# --- Local tool/agent state (must never be committed or packaged) -----------
+.opencode/
 test-artifacts/
+
+# --- Logs and editors -------------------------------------------------------
+*.log
+logs/
+.DS_Store
+Thumbs.db
+.idea/
+*.swp
+
+# --- Secrets and credentials (defence in depth; nothing secret belongs here) -
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+*.crt
+*.kdbx
+.npmrc
+.yarnrc
+.yarnrc.yml
+secrets/
+credentials.json
+auth.json
+*.credentials.yaml
+service.json
+
+# --- Scanner / audit output -------------------------------------------------
+docs/secret-scan-report.json
+.dsh/

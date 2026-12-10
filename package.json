@@ -14,7 +14,8 @@
     "url": "https://github.com/Rwanbt/opencode-vscode-harness/issues"
   },
   "engines": {
-    "vscode": "^1.94.0"
+    "vscode": "^1.94.0",
+    "node": ">=20"
   },
   "enabledApiProposals": [
     "chatSessionsProvider"
@@ -34,19 +35,30 @@
   "icon": "media/icon.png",
   "main": "./dist/extension.js",
   "activationEvents": [
-    "onStartupFinished"
+    "onView:opencode.chatView",
+    "onView:opencode.chatViewFallback",
+    "onCommand:opencode.newSession",
+    "onCommand:opencode.focus",
+    "onCommand:opencode.addSelection",
+    "onCommand:opencode.restartServer",
+    "onCommand:opencode.openInDesktop",
+    "onCommand:opencode.showLogs",
+    "onCommand:opencode.selectModel",
+    "onCommand:opencode.selectAgent",
+    "onCommand:opencode.connectProvider",
+    "onCommand:opencode.disconnectProvider",
+    "onChatParticipant:opencode.agent"
   ],
   "extensionDependencies": [],
   "capabilities": {
     "untrustedWorkspaces": {
-      "supported": "limited",
-      "description": "The agent runs shell commands and edits files, so only trusted workspaces are supported.",
-      "restrictedConfigurations": [
-        "opencode.binaryPath",
-        "opencode.serverUrl"
-      ]
+      "supported": false,
+      "description": "This extension starts a local agent server and lets the agent run shell commands, edit files and read your home-directory credentials (session tokens for the providers you sign in to). None of that is safe in an untrusted workspace, so it only activates in trusted folders."
     },
-    "virtualWorkspaces": false
+    "virtualWorkspaces": {
+      "supported": false,
+      "description": "The OpenCode server needs a directory on disk to run as its working directory; virtual workspaces have none."
+    }
   },
   "contributes": {
     "viewsContainers": {
@@ -215,17 +227,17 @@
         "opencode.binaryPath": {
           "type": "string",
           "default": "",
-          "markdownDescription": "Path to the `opencode` CLI used as a last-resort server. Leave empty to auto-detect. Ignored when the OpenCode Desktop server is discovered or `#opencode.serverUrl#` is set."
+          "markdownDescription": "Path to the `opencode` CLI used as a last-resort server. Leave empty to auto-detect (on Windows `opencode.cmd`/`opencode.exe` on `PATH` and `%LOCALAPPDATA%`, on macOS `/opt/homebrew/bin` and `/usr/local/bin`, on Linux `~/.local/bin` and `/usr/local/bin`). Ignored when the OpenCode Desktop server is discovered or `#opencode.serverUrl#` is set.\n\nOnly set this to a path you trust: the extension executes it."
         },
         "opencode.serverUrl": {
           "type": "string",
           "default": "",
-          "markdownDescription": "Reuse an already running OpenCode server (for example `http://127.0.0.1:4096`). Leave empty to auto-discover the OpenCode Desktop service, then fall back to spawning a server."
+          "markdownDescription": "Reuse an already running OpenCode server (for example `http://127.0.0.1:4096`). Leave empty to auto-discover the OpenCode Desktop service, then fall back to spawning a server.\n\nOnly loopback addresses are intended; a remote URL sends your session traffic, and the password below if set, to that host."
         },
         "opencode.serverPassword": {
           "type": "string",
           "default": "",
-          "markdownDescription": "Password for `#opencode.serverUrl#` (HTTP basic auth, user `opencode`). Not needed when the URL points at the OpenCode Desktop service, whose password is read from the desktop state file."
+          "markdownDescription": "Password for `#opencode.serverUrl#` (HTTP basic auth, user `opencode`). Not needed when the URL points at the OpenCode Desktop service, whose password is read from the desktop state file.\n\n**This is a secret.** VS Code stores settings in plain text in your workspace/user settings file, so prefer leaving it empty and letting the extension read the password from the desktop service; if you must set it, use a workspace you do not commit. The value is never written to the log."
         },
         "opencode.serverLocation": {
           "type": "string",
@@ -247,12 +259,12 @@
         "opencode.desktopCliPath": {
           "type": "string",
           "default": "",
-          "markdownDescription": "Path to the `opencode-cli` bundled with OpenCode Desktop. Leave empty to auto-detect under `~/.config/ai.opencode.desktop/cli/`."
+          "markdownDescription": "Path to the `opencode-cli` bundled with OpenCode Desktop. Leave empty to auto-detect (Linux `~/.config/ai.opencode.desktop/cli/`, macOS `~/Library/Application Support/ai.opencode.desktop/cli/`, Windows `%APPDATA%\\ai.opencode.desktop\\cli\\`)."
         },
         "opencode.desktopBinaryPath": {
           "type": "string",
           "default": "",
-          "markdownDescription": "Path to the OpenCode Desktop executable, used by the *Open in Desktop* command. Leave empty to auto-detect (e.g. `~/.local/bin/opencode-desktop`, `/opt/OpenCode`)."
+          "markdownDescription": "Path to the OpenCode Desktop executable, used by the *Open in Desktop* command. Leave empty to auto-detect (Linux `/opt/OpenCode/*`, `~/.local/bin/opencode-desktop`; macOS `/Applications/OpenCode.app`; Windows `%LOCALAPPDATA%\\OpenCode\\OpenCode.exe`)."
         },
         "opencode.model": {
           "type": "string",
@@ -301,7 +313,8 @@
             "pick"
           ],
           "default": "firstFolder",
-          "description": "Directory used as the OpenCode server working directory in multi-root workspaces."
+          "description": "Directory used as the OpenCode server working directory in multi-root workspaces.",
+          "markdownDescription": "Directory used as the OpenCode server working directory in multi-root workspaces. `firstFolder` uses the first folder, `workspaceFile` the folder containing the `.code-workspace` file, `pick` asks each time. The working directory decides which project files and project-local config the agent can read."
         }
       }
     }
@@ -317,9 +330,13 @@
     "test:integration": "node ./test-runner/runTests.mjs",
     "test": "pnpm run pretest && pnpm run test:integration",
     "package": "node esbuild.mjs --production && vsce package --no-dependencies --allow-missing-repository",
-    "clean": "rm -rf dist out dist-test *.vsix",
+    "clean": "node -e \"for (const p of ['dist','out','dist-test','lib']) require('node:fs').rmSync(p,{recursive:true,force:true}); for (const f of require('node:fs').readdirSync('.')) if (f.endsWith('.vsix')) require('node:fs').rmSync(f)\"",
     "test:e2e": "node scripts/e2e-live.mjs",
-    "test:e2e:json": "node scripts/e2e-live.mjs --json"
+    "test:e2e:json": "node scripts/e2e-live.mjs --json",
+    "check:secrets": "node scripts/check-no-secrets.mjs",
+    "check:secrets:history": "node scripts/check-no-secrets.mjs --git",
+    "verify:package": "node scripts/verify-package.mjs",
+    "package:verified": "pnpm run package && node scripts/verify-package.mjs"
   },
   "devDependencies": {
     "@types/mocha": "^10.0.10",
@@ -329,5 +346,12 @@
     "@vscode/vsce": "^3.2.1",
     "esbuild": "^0.24.0",
     "typescript": "^5.7.2"
-  }
+  },
+  "author": {
+    "name": "Rwanbt",
+    "url": "https://github.com/Rwanbt"
+  },
+  "extensionKind": [
+    "workspace"
+  ]
 }

@@ -187,13 +187,41 @@ line (and the `chatSessions` contribution) if you need Layers A and B only.
 pnpm install
 pnpm run build              # esbuild bundle -> dist/
 pnpm run typecheck
-pnpm run test:unit          # node:test, 72 tests
+pnpm run test:unit          # node:test over dist-test/**/*.test.cjs
 pnpm run test:e2e           # live server: prompt + streamed reply
 pnpm run test:integration   # real installed VS Code (see below)
 pnpm run test               # unit + integration
+pnpm run check:secrets      # secret/PII scan of the working tree
+pnpm run check:secrets:history  # … and of every commit in history
 pnpm run package            # -> opencode-harness-<version>.vsix
+pnpm run verify:package     # assert the .vsix payload is exactly the allowed set
+pnpm run package:verified   # package + verify
 code --install-extension opencode-harness-*.vsix --force
 ```
+
+### Security and packaging checks
+
+Two scripts keep the repository and the released artifact honest, and CI runs
+both on every push and pull request (`.github/workflows/ci.yml`, matrix
+ubuntu/macOS/Windows + a Linux/Xvfb integration job):
+
+- `scripts/check-no-secrets.mjs` scans the working tree **and the whole git
+  history** for provider keys (`sk-`, `sk-ant-`, `oc_sk_`, `ghp_`,
+  `github_pat_`, `AKIA`, `xoxb-`), private keys, JWTs, `Bearer` tokens, literal
+  credential assignments, absolute home paths, e-mail addresses and tunnel
+  routes. It exits 1 on any hit and never prints the matched value (masked
+  preview only). Flags: `--git` (history), `--range A..B` (one PR),
+  `--json out.json` (report without previews), `--all-dirs` (include `dist/`,
+  used when scanning an unpacked `.vsix`).
+- `scripts/verify-package.mjs` refuses a `.vsix` that contains anything beyond
+  `dist/`, `media/`, `package.json`, `README`, `LICENSE` and the four
+  user-facing docs — tests, fixtures, logs, `test-artifacts/`, credentials and
+  the maintainer docs are all rejected — and then secret-scans that payload,
+  including `dist/extension.js`.
+
+Both are wired into `pnpm run package:verified`. See `SECURITY.md` for the
+policy, every outbound host, and credential handling; `docs/CROSS-PLATFORM.md`
+for the per-platform checklist.
 
 - `pnpm run test:e2e` runs `scripts/e2e-live.mjs`: it attaches to the running
   desktop service if it answers, otherwise spawns a private `opencode-cli serve`
@@ -212,10 +240,20 @@ code --install-extension opencode-harness-*.vsix --force
   activating the extension from it cancels the extension host
   (`test/suite/extension.test.ts` keeps a mocha adapter for hosts that run it).
   Without a display, `Xvfb` is started automatically (or `xvfb-run` is used).
+  Where the suite cannot run at all (Windows, or a headless Linux box without
+  Xvfb) it **skips** with exit code 0 and a GitHub `::notice::` annotation
+  instead of failing CI; set `OPENCODE_REQUIRE_INTEGRATION=1` to turn that skip
+  back into a failure on the job that is meant to run it, and
+  `OPENCODE_SKIP_INTEGRATION=1` to skip deliberately.
 
 ## Known limitations
 
-- The extension needs a **trusted** workspace (the agent runs shell commands).
+- The extension needs a **trusted** workspace (the agent runs shell commands and
+  reads credentials from your home directory); it does not activate in a
+  restricted/untrusted workspace, and there is no partial mode.
+- `opencode.serverPassword` is stored by VS Code in plain text in
+  `settings.json`. Prefer attaching to the desktop service, which supplies its
+  own password.
 - The sidebar lists sessions created for the current workspace directory.
 - When it attaches to the desktop service, that server keeps its own project
   directory; sessions still carry an explicit `location.directory`.

@@ -1,25 +1,82 @@
-.vscode/**
-.vscode-test/**
+# Packaging allow/deny list for `vsce package`.
+#
+# Policy: DENY by default. Everything is excluded, then the handful of paths that
+# must ship are re-included at the bottom. That way a new directory (logs,
+# fixtures, notes, a stray `.env`) can never reach a user's machine just because
+# nobody remembered to ignore it.
+#
+# `scripts/verify-package.mjs` enforces the resulting payload in CI, so this file
+# and the check must be kept in sync.
+
+# --- Everything not explicitly allowed below -------------------------------
+**
+!package.json
+!readme.md
+!README.md
+!CHANGELOG.md
+!LICENSE
+!LICENSE.txt
+!dist/**
+!media/**
+!docs/host-protocol.md
+!docs/opencode-features.md
+!docs/spec-quota-accounts.md
+!docs/tunnel.md
+
+# --- Build inputs, tests and tooling ---------------------------------------
 src/**
+dist-test/**
+out/**
+lib/**
 test/**
 test-runner/**
 typings/**
-out/**
-dist-test/**
+scripts/**
+.github/**
+.vscode/**
+.vscode-test/**
+.vscode-test-web/**
 node_modules/**
-**/*.map
-**/*.ts
+coverage/**
 esbuild.mjs
 tsconfig.json
+tsconfig.*.json
 eslint.config.mjs
-.gitignore
-**/.DS_Store
-**/*.vsix
-.github/**
 pnpm-lock.yaml
 pnpm-workspace.yaml
-scripts/**
+pnpm-workspace.yml
+
+# --- Runtime and local state that must never ship --------------------------
+.opencode/**
+.opencode
+.vscode-test/**
 test-artifacts/**
-test/**
-test-runner/**
-LICENSE
+**/*.log
+**/*.vsix
+**/*.map
+**/*.tsbuildinfo
+**/*.db
+**/*.db-shm
+**/*.db-wal
+**/*.pem
+**/*.key
+**/*.p12
+**/*.pfx
+**/*.crt
+**/*.sig
+**/.env
+**/.env.*
+**/.DS_Store
+**/Thumbs.db
+**/.git/**
+**/.gitignore
+**/.npmrc
+**/.yarnrc
+**/.editorconfig
+
+# --- Secrets / audit reports stay out of the package -----------------------
+# SECURITY.md is hosted on GitHub; docs/SECURITY-AUDIT.md and
+# docs/CROSS-PLATFORM.md are maintainer documents, not user documentation.
+SECURITY.md
+docs/SECURITY-AUDIT.md
+docs/CROSS-PLATFORM.md

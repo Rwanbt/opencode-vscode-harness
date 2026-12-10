@@ -94,8 +94,8 @@ describe('service configuration (~/.config/opencode/service.json)', () => {
   });
 
   it('extracts the password a client must present', () => {
-    const config = parseServiceConfig(JSON.stringify({ password: 'kdSZ-7NTM', remote: { route: '07a67f57' }, port: 5000 }));
-    assert.equal(config?.password, 'kdSZ-7NTM');
+    const config = parseServiceConfig(JSON.stringify({ password: 'dummy-password', remote: { route: '01234567' }, port: 5000 }));
+    assert.equal(config?.password, 'dummy-password');
     assert.equal(config?.port, 5000);
     assert.equal((config as unknown as Record<string, unknown>)?.remote, undefined);
     assert.equal(parseServiceConfig(JSON.stringify({ password: 42 }))?.password, undefined);

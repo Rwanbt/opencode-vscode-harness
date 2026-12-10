@@ -79,8 +79,8 @@ function fakeDeps(overrides: Partial<TunnelDeps> & { remote?: string | undefined
 describe('remoteAddress', () => {
   it('returns the HTTPS origin among the server URLs, as the desktop does', () => {
     assert.equal(
-      remoteAddress(['http://127.0.0.1:49374', 'https://07a67f.uoqvdmoclizj.opentunnel.xyz']),
-      'https://07a67f.uoqvdmoclizj.opentunnel.xyz',
+      remoteAddress(['http://127.0.0.1:49374', 'https://0123456789abcdef.fixturetunnel.opentunnel.xyz']),
+      'https://0123456789abcdef.fixturetunnel.opentunnel.xyz',
     );
     assert.equal(remoteAddress(['https://a.example.com/']), 'https://a.example.com');
   });
@@ -97,7 +97,7 @@ describe('remoteAddress', () => {
 });
 
 describe('pairing payload', () => {
-  const tunnel = 'https://example.invalid';
+  const tunnel = 'https://0123456789abcdef.fixturetunnel.opentunnel.xyz';
 
   it('is the desktop payload: {"code","urls"} with the tunnel when the server only listens on loopback', () => {
     const payload = pairingPayload('abc_-123', ['http://127.0.0.1:49374'], tunnel);
@@ -185,7 +185,7 @@ describe('service configuration', () => {
   it('keeps a caller-provided route', () => {
     const dir = mkdtempSync(join(tmpdir(), 'tunnel-'));
     const file = join(dir, 'service.json');
-    assert.equal(serviceRoute(writeServiceRemote(file, true, { route: '07a67f57452b5cf4' })), '07a67f57452b5cf4');
+    assert.equal(serviceRoute(writeServiceRemote(file, true, { route: '0123456789abcdef' })), '0123456789abcdef');
   });
 });
 
@@ -232,7 +232,7 @@ describe('applyServiceRemote', () => {
 
 describe('TunnelService', () => {
   it('adopts a tunnel the server already advertises without touching the CLI', async () => {
-    const remote = 'https://07a67f.uoqvdmoclizj.opentunnel.xyz';
+    const remote = 'https://0123456789abcdef.fixturetunnel.opentunnel.xyz';
     const { deps, states, calls } = fakeDeps({
       remote,
       runCli: async (_cli, args) => {
@@ -270,7 +270,7 @@ describe('TunnelService', () => {
   });
 
   it('keeps a tunnel the desktop turned on instead of switching another owner’s server off', async () => {
-    const remote = 'https://07a67f.uoqvdmoclizj.opentunnel.xyz';
+    const remote = 'https://0123456789abcdef.fixturetunnel.opentunnel.xyz';
     const { deps, states, calls } = fakeDeps({ remote });
     const service = new TunnelService(deps, { readyPollMs: 1 });
     await service.start();

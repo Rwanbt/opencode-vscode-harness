@@ -66,8 +66,10 @@ Everything below was read there, in the `opencode-cli` binary (Bun-compiled, wit
   ("This endpoint upgrades to the opentunnel WebSocket protocol", `opentunnel` / `tunnel.ws.v1`). The relay
   (not this machine — nothing local listens on 443) terminates TLS with a certificate it issues for
   `<route>.<tunnel-host>` and forwards the plain stream over that WebSocket to the local target. Hostnames
-  seen live: `<route>.uoqvdmoclizj.opentunnel.xyz`, where `uoqvdmoclizj` is the tunnel id
-  (`~/.local/share/opentunnel/default/tunnel.json`: `{ id, hostname, certificateExpiry }`).
+  seen live: `<route>.<tunnel-id>.opentunnel.xyz`, where `<tunnel-id>` is this profile's tunnel id and
+  `<route>` is this machine's per-session route (`~/.local/share/opentunnel/default/tunnel.json`:
+  `{ id, hostname, certificateExpiry }`). Both are machine-specific and are redacted here — never commit
+  a real pair.
 - Identity files (persisted by `OpenTunnelStorage.xdg()`): `tunnel.json`, `token`, `private-key.pem`,
   `certificate.pem`, `chain.pem` in `~/.local/share/opentunnel/default/` (mode 0700/0600) — a **profile
   `default`** created once by
@@ -87,7 +89,7 @@ Everything below was read there, in the `opencode-cli` binary (Bun-compiled, wit
   `$XDG_CONFIG_HOME/opencode/service.json`:
 
   ```json
-  { "remote": { "route": "07a67f57452b5cf4" }, … }
+  { "remote": { "route": "<16 hex chars>" }, … }
   ```
 
   where `route = randomBytes(8).toString("hex")`, and every other key is preserved (`disabled`, `hostname`,
@@ -106,7 +108,7 @@ Everything below was read there, in the `opencode-cli` binary (Bun-compiled, wit
 - Status = the server's own `/api/info`:
 
   ```json
-  { "version": "2.5.1", "urls": ["http://127.0.0.1:49374", "https://example.invalid"], … }
+  { "version": "2.5.1", "urls": ["http://127.0.0.1:49374", "https://<route>.<tunnel-id>.opentunnel.xyz"], … }
   ```
 
   The HTTPS entry **is** the tunnel (`remote/src/remoteAddress`). Desktop polls it (`TUNNEL_RETRIES = 180`, one
@@ -127,13 +129,13 @@ Everything below was read there, in the `opencode-cli` binary (Bun-compiled, wit
 
 No `/openapi.json` endpoint starts, stops or reports the tunnel: it is not a server feature but the
 *process's* behaviour driven by `service.json`. `~/.config/opencode/service.json` on this machine already
-had `remote.route = 07a67f57452b5cf4`, and live checks confirm the shape above:
+had `remote.route = <16 hex chars>`, and live checks confirm the shape above:
 
 ```
 $ curl -s -u opencode:*** $URL/api/info | jq .urls
-["http://127.0.0.1:49374","https://example.invalid"]
-$ curl -o /dev/null -w '%{http_code}' https://example.invalid/        # 200
-$ curl -o /dev/null -w '%{http_code}' https://example.invalid/api/info # 401 (password required)
+["http://127.0.0.1:49374","https://<route>.<tunnel-id>.opentunnel.xyz"]
+$ curl -o /dev/null -w '%{http_code}' https://<route>.<tunnel-id>.opentunnel.xyz/        # 200
+$ curl -o /dev/null -w '%{http_code}' https://<route>.<tunnel-id>.opentunnel.xyz/api/info # 401 (password required)
 ```
 
 ---
