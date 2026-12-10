@@ -18,3 +18,8 @@ eslint.config.mjs
 .github/**
 pnpm-lock.yaml
 pnpm-workspace.yaml
+scripts/**
+test-artifacts/**
+test/**
+test-runner/**
+LICENSE
