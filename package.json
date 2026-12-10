@@ -141,6 +141,12 @@
         "title": "Disconnect Provider…",
         "category": "OpenCode",
         "icon": "$(debug-disconnect)"
+      },
+      {
+        "command": "opencode.inspectContext",
+        "title": "Inspect Context",
+        "category": "OpenCode",
+        "icon": "$(symbol-structure)"
       }
     ],
     "menus": {
@@ -276,6 +282,11 @@
           "type": "boolean",
           "default": false,
           "description": "Move the OpenCode chat view from the secondary sidebar to the activity bar."
+        },
+        "opencode.showDiagnostics": {
+          "type": "boolean",
+          "default": true,
+          "markdownDescription": "Decorate the code blocks of the chat with the diagnostics of the file they name (`code-diagnostics`, served from the language servers' cache). Turn it off to stop the chat from reading diagnostics."
         },
         "opencode.experimental.agentSessions": {
           "type": "boolean",
