@@ -269,7 +269,7 @@ export function contextUsageOf(sessionID: string, data: Record<string, unknown> 
   const cacheLast = cacheRaw?.last && typeof cacheRaw.last === 'object' ? (cacheRaw.last as Record<string, unknown>) : undefined;
   const usage = {
     window: {
-      measured: num(window.measured) ?? num(raw.estimatedTotal) ?? 0,
+      measured: (num(window.measured) || num(raw.estimatedTotal) || 0),
       limit: num(window.limit) ?? 0,
       ...(num(window.compactionTrigger) === undefined ? {} : { compactionTrigger: num(window.compactionTrigger) }),
       ...(num(window.reserve) === undefined ? {} : { reserve: num(window.reserve) }),

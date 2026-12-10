@@ -59,6 +59,10 @@ const testConfig = {
     'src/core/mentions.test.ts',
     'src/core/providers.test.ts',
     'src/core/opencodeClient.parity.test.ts',
+    // Host parity (§9): model prefs/visibility/variants, custom providers, usage limits, diffs.
+    'src/core/modelPrefs.test.ts',
+    'src/core/customProviders.test.ts',
+    'src/core/parity.test.ts',
     'src/core/permissions.test.ts',
     // Quota + subscription accounts (docs/spec-quota-accounts.md).
     'src/core/quota/format.test.ts',

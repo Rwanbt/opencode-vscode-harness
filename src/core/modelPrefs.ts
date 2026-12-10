@@ -171,7 +171,8 @@ export function setVisibility(state: ModelState, entries: ReadonlyArray<{ provid
     const index = user.findIndex((existing) => modelKey(existing) === key);
     const previous = index === -1 ? undefined : user[index];
     const next: ModelVisibilityEntry = { providerID: entry.providerID, modelID: entry.modelID, visibility: entry.visible ? 'show' : 'hide' };
-    if (previous?.favorite) next.favorite = true;
+    // A favorite stays a favorite even when it was never written to `user`.
+    if (previous?.favorite || state.favorite.some((favorite) => modelKey(favorite) === key)) next.favorite = true;
     if (index === -1) user.push(next);
     else user[index] = next;
   }
