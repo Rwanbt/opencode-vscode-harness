@@ -87,7 +87,7 @@ function render(root: HTMLElement): void {
       }));
       panel.append(link);
     }
-    if (state.expiresAt) panel.append(el('div', 'q-note', `Link expires in ${countdown(state.expiresAt)}`));
+    if (state.expiresAt) panel.append(el('div', 'q-note', `Pairing code renews in ${countdown(state.expiresAt)} · single use`));
     if (state.devices?.length) {
       const d = el('div', 'q-section');
       d.append(el('div', 'q-head', 'Connected devices'));
