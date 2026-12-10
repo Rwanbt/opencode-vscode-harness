@@ -16,3 +16,5 @@ eslint.config.mjs
 **/.DS_Store
 **/*.vsix
 .github/**
+pnpm-lock.yaml
+pnpm-workspace.yaml

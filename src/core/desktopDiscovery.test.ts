@@ -8,11 +8,18 @@ import {
   compareVersions,
   decodeBase64Url,
   desktopAppCandidates,
+  discoverService,
   encodeBase64Url,
   findDesktopClis,
   isProcessAlive,
+  isServiceProcess,
+  listServerProcesses,
+  parseServiceConfig,
   parseServiceState,
+  readServiceConfig,
   readServiceState,
+  serviceConfigPath,
+  serviceStateCandidates,
   serviceStatePath,
   versionFromDirName,
 } from './desktopDiscovery';
@@ -34,8 +41,16 @@ describe('service.json parsing', () => {
   });
 
   it('rejects malformed payloads instead of throwing', () => {
-    for (const raw of ['', 'not json', '[]', '{}', JSON.stringify({ ...valid, url: '' }), JSON.stringify({ ...valid, pid: 'x' }), JSON.stringify({ ...valid, password: '' })]) {
+    const cases = ['', 'not json', '[]', '{}', JSON.stringify({ ...valid, url: '' }), JSON.stringify({ ...valid, pid: 'x' }), JSON.stringify({ ...valid, password: '' }), JSON.stringify({ ...valid, version: '' })];
+    for (const raw of cases) {
       assert.equal(parseServiceState(raw), undefined, `expected reject for ${raw}`);
+    }
+  });
+
+  it('rejects a registration without a version or a password (Health schema)', () => {
+    for (const drop of ['version', 'password', 'pid'] as const) {
+      const { [drop]: _omitted, ...rest } = valid;
+      assert.equal(parseServiceState(JSON.stringify(rest)), undefined, `expected reject without ${drop}`);
     }
   });
 
@@ -49,6 +64,68 @@ describe('service.json parsing', () => {
 
   it('honours XDG_STATE_HOME', () => {
     assert.equal(serviceStatePath({ XDG_STATE_HOME: '/custom/state' } as NodeJS.ProcessEnv), '/custom/state/opencode/service.json');
+  });
+
+  it('prefers the CLI state file, then the desktop userData registration', () => {
+    const env = { XDG_STATE_HOME: '/custom/state', XDG_CONFIG_HOME: '/custom/config' } as NodeJS.ProcessEnv;
+    assert.deepEqual(serviceStateCandidates(env), ['/custom/state/opencode/service.json', '/custom/config/ai.opencode.desktop/service.json']);
+  });
+
+  it('falls back to the desktop registration when the state file is missing', () => {
+    const root = mkdtempSync(join(tmpdir(), 'oc-discover-'));
+    const env = { XDG_STATE_HOME: join(root, 'state'), XDG_CONFIG_HOME: join(root, 'config') } as NodeJS.ProcessEnv;
+    assert.equal(discoverService(env), undefined);
+    const desktopFile = join(root, 'config', 'ai.opencode.desktop', 'service.json');
+    mkdirSync(join(root, 'config', 'ai.opencode.desktop'), { recursive: true });
+    writeFileSync(desktopFile, JSON.stringify(valid));
+    assert.equal(discoverService(env)?.source, desktopFile);
+    const stateFile = join(root, 'state', 'opencode', 'service.json');
+    mkdirSync(join(root, 'state', 'opencode'), { recursive: true });
+    writeFileSync(stateFile, JSON.stringify({ ...valid, pid: 42 }));
+    assert.equal(discoverService(env)?.pid, 42);
+  });
+});
+
+describe('service configuration (~/.config/opencode/service.json)', () => {
+  it('is a different file from the registration', () => {
+    const env = { XDG_STATE_HOME: '/s', XDG_CONFIG_HOME: '/c' } as NodeJS.ProcessEnv;
+    assert.equal(serviceConfigPath(env), '/c/opencode/service.json');
+    assert.notEqual(serviceConfigPath(env), serviceStatePath(env));
+  });
+
+  it('extracts the password a client must present', () => {
+    const config = parseServiceConfig(JSON.stringify({ password: 'kdSZ-7NTM', remote: { route: '07a67f57' }, port: 5000 }));
+    assert.equal(config?.password, 'kdSZ-7NTM');
+    assert.equal(config?.port, 5000);
+    assert.equal((config as unknown as Record<string, unknown>)?.remote, undefined);
+    assert.equal(parseServiceConfig(JSON.stringify({ password: 42 }))?.password, undefined);
+    assert.equal(parseServiceConfig('nope'), undefined);
+  });
+
+  it('tolerates a missing file', () => {
+    assert.equal(readServiceConfig(join(tmpdir(), 'no-such-service.json')), undefined);
+  });
+});
+
+describe('/proc scanning', () => {
+  it('recognises the desktop background service', () => {
+    assert.equal(isServiceProcess('/opt/OpenCode/opencode-cli serve --service'), true);
+    assert.equal(isServiceProcess('/opt/OpenCode/opencode-cli serve --hostname 127.0.0.1 --port 0'), false);
+  });
+
+  it('reports live serve processes on this machine as valid shapes', () => {
+    for (const serverProcess of listServerProcesses()) {
+      assert.ok(serverProcess.pid > 0);
+      assert.match(serverProcess.args, /serve/);
+    }
+  });
+
+  it('skips itself and non-opencode processes', () => {
+    const found = listServerProcesses();
+    assert.equal(
+      found.some((serverProcess) => serverProcess.pid === process.pid),
+      false,
+    );
   });
 });
 

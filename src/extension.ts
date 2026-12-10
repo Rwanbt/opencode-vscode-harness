@@ -5,9 +5,10 @@ import * as vscode from 'vscode';
 import { AgentSessions } from './agentSessions';
 import { ChatParticipant } from './chatParticipant';
 import { ChatViewProvider, SharedState } from './chatView';
-import { buildDeepLink, findDesktopClis, readServiceState, serviceStatePath } from './core/desktopDiscovery';
+import { buildDeepLink, discoverService, findDesktopClis, readServiceConfig } from './core/desktopDiscovery';
 import { OpenCodeClient } from './core/opencodeClient';
 import { ServerManager } from './core/serverManager';
+import { maybeStartIntegrationRunner } from './integrationRunner';
 import { PromptFileAttachment } from './core/types';
 
 let manager: ServerManager | undefined;
@@ -86,7 +87,7 @@ async function openInDesktop(sessionID: string | undefined): Promise<void> {
     void vscode.window.showWarningMessage('OpenCode: start a session in the sidebar first.');
     return;
   }
-  const state = readServiceState(serviceStatePath());
+  const state = discoverService();
   const deepLink = buildDeepLink(sessionID, state?.id);
   const configured = vscode.workspace.getConfiguration('opencode');
   const appPath = ServerManager.desktopApp(configured.get<string>('desktopBinaryPath', ''));
@@ -273,12 +274,25 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     }),
     // Exposed for the integration test suite; not documented user surface.
     vscode.commands.registerCommand('opencode._test.status', async () => ({
-      server: manager?.current ? { origin: manager.current.origin, baseUrl: manager.current.baseUrl, version: manager.current.version } : undefined,
+      server: manager?.current
+        ? {
+            origin: manager.current.origin,
+            baseUrl: manager.current.baseUrl,
+            version: manager.current.version,
+            pid: manager.current.pid,
+            owned: manager.current.owned,
+          }
+        : undefined,
       sessionID: currentSessionID,
       agentSessions: { registered: agentSessions?.registered ?? false, reason: agentSessions?.skippedReason },
       chatApi: typeof (vscode.chat as unknown as { registerChatSessionContentProvider?: unknown })?.registerChatSessionContentProvider === 'function',
-      desktop: { serviceState: readServiceState(serviceStatePath()), clis: findDesktopClis().length },
+      // The password itself is never reported: only whether it was found.
+      desktop: { serviceState: discoverService() ? { url: discoverService()!.url, pid: discoverService()!.pid } : undefined, clis: findDesktopClis().length, serviceConfig: readServiceConfig()?.password !== undefined },
     })),
+    vscode.commands.registerCommand('opencode._test.models', async () => {
+      const client = await getClient();
+      return client.listModels();
+    }),
     vscode.commands.registerCommand('opencode._test.probe', async (text: string) => {
       const client = await getClient();
       const session = await client.createSession({ title: 'opencode-harness selftest', directory: directory(), agent: 'build' });
@@ -325,6 +339,9 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   );
 
   channel.appendLine('[activate] ready.');
+
+  // No-op unless the integration runner asked for a self-test launch.
+  maybeStartIntegrationRunner();
 }
 
 export function deactivate(): void {

@@ -1,6 +1,13 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { appendUserMessage, applyEvent, emptyState, historyToState, messageToView, renderToolContent, SessionState } from './eventReducer';
+import { appendUserMessage, applyEvent, emptyState, historyToState, messageToView, renderToolContent, SessionState, totalTokens, usageFromMessages, usageFromAssistant } from './eventReducer';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+
+/** Captured from a live OpenCode Desktop 2.5.1 server by `pnpm run test:e2e --save-events`. */
+const liveEvents = JSON.parse(readFileSync(join(process.cwd(), 'test', 'fixtures', 'live-events.json'), 'utf8')) as {
+  events: Array<{ type: string; data: Record<string, unknown> }>;
+};
 import type { SessionMessage } from './types';
 
 const SESSION = 'ses_test';
@@ -144,5 +151,48 @@ describe('historyToState', () => {
     assert.equal(renderToolContent([]), undefined);
     assert.equal(renderToolContent([{ type: 'text', text: 'a' }, { type: 'text', text: 'b' }]), 'a\nb');
     assert.equal(renderToolContent([{ type: 'image' }]), undefined);
+  });
+});
+
+describe('eventReducer against a live 2.5.1 capture (test/fixtures/live-events.json)', () => {
+  const sessionID = (liveEvents.events.find((entry: { type: string }) => entry.type === 'session.execution.started')?.data as { sessionID: string }).sessionID;
+
+  it('folds the captured event sequence into one finished assistant message', () => {
+    let state = emptyState();
+    for (const event of liveEvents.events) {
+      state = applyEvent(state, sessionID, event as { type: string; data?: Record<string, unknown> });
+    }
+    assert.equal(state.status, 'idle');
+    assert.equal(state.messages.length, 1);
+    assert.equal(state.messages[0].role, 'assistant');
+    assert.equal(state.messages[0].text, 'PROBE_OK');
+    assert.equal(state.messages[0].streaming, false);
+  });
+
+  it('reports context usage from session.usage.updated', () => {
+    let state = emptyState();
+    for (const event of liveEvents.events) {
+      state = applyEvent(state, sessionID, event as { type: string; data?: Record<string, unknown> });
+    }
+    // 19400 input + 5 output + 768 cache.read from the captured payload.
+    assert.equal(state.usage?.tokens, 20173);
+    assert.equal(state.usage?.cost, 0);
+  });
+
+  it('sums token parts and tolerates gaps', () => {
+    assert.equal(totalTokens({ input: 10, output: 2, reasoning: 3, cache: { read: 4, write: 1 } }), 20);
+    assert.equal(totalTokens({ input: 10 }), 10);
+    assert.equal(totalTokens(undefined), 0);
+    assert.deepEqual(usageFromAssistant({ id: 'm', type: 'assistant', time: { created: 1 }, tokens: { output: 5 } }), { tokens: 5 });
+  });
+
+  it('derives usage from a stored transcript, newest assistant first', () => {
+    const messages = [
+      { id: 'a', type: 'assistant' as const, time: { created: 1 }, tokens: { input: 1 } },
+      { id: 'b', type: 'user' as const, time: { created: 2 }, text: 'hi' },
+      { id: 'c', type: 'assistant' as const, time: { created: 3 }, tokens: { input: 7, output: 3 } },
+    ];
+    assert.equal(usageFromMessages(messages)?.tokens, 10);
+    assert.equal(usageFromMessages([]), undefined);
   });
 });

@@ -1,0 +1,161 @@
+{
+  "capturedAt": "2026-12-10T02:14:23.451Z",
+  "serverVersion": "2.5.1",
+  "prompt": "Reply with exactly: PROBE_OK",
+  "events": [
+    {
+      "type": "session.inbox.enqueued",
+      "data": {
+        "inboxID": "msg_25dbae0db001yztESiXfz30Elt",
+        "sessionID": "ses_da2452005ffeLN7gXbfUiRTlvT",
+        "item": {
+          "type": "user",
+          "payload": {
+            "text": "Reply with exactly: PROBE_OK"
+          },
+          "delivery": "steer"
+        }
+      }
+    },
+    {
+      "type": "session.execution.started",
+      "data": {
+        "sessionID": "ses_da2452005ffeLN7gXbfUiRTlvT"
+      }
+    },
+    {
+      "type": "session.instructions.updated",
+      "data": {
+        "sessionID": "ses_da2452005ffeLN7gXbfUiRTlvT",
+        "delta": {
+          "core/codemode": "34861388e4f19941b6e96547b4f87b411d587f4aa5b01cc17e17aa8e9fe7fa6f",
+          "core/mcp-guidance": "aee649cb23212ff53cb8e0e8458b2cdccc66a04ef0273bbee77a84f9b121d379",
+          "core/skill-guidance": "0fc9c14354f72c73521f0c580e5c4a18c3c0e90735c9167c3a5429f198fc0ceb",
+          "core/instructions": "6176c18ffb6fd8061b384fe2843b8e5d1dd70ddda3f1a73e2ed36573f269204b",
+          "core/date": "8e98094c573ca72de103580b6d8319c2bb9a415ddb04f32d55d6efd7553b8e56",
+          "core/environment": "ed74207d9e69c25752e6630c1133530c2b7fdf0cd43c7e5dfa1237ba7773ae23"
+        }
+      }
+    },
+    {
+      "type": "session.inbox.delivered",
+      "data": {
+        "sessionID": "ses_da2452005ffeLN7gXbfUiRTlvT",
+        "inboxID": "msg_25dbae0db001yztESiXfz30Elt"
+      }
+    },
+    {
+      "type": "session.step.started",
+      "data": {
+        "sessionID": "ses_da2452005ffeLN7gXbfUiRTlvT",
+        "agent": "build",
+        "model": {
+          "id": "deepseek-v4.1-flash",
+          "providerID": "opencode-go"
+        },
+        "assistantMessageID": "msg_25dbaea9a001pA0pGwmEbZ8NW7",
+        "started": 1796868860580
+      }
+    },
+    {
+      "type": "session.step.first-token",
+      "data": {
+        "sessionID": "ses_da2452005ffeLN7gXbfUiRTlvT",
+        "assistantMessageID": "msg_25dbaea9a001pA0pGwmEbZ8NW7"
+      }
+    },
+    {
+      "type": "session.text.started",
+      "data": {
+        "sessionID": "ses_da2452005ffeLN7gXbfUiRTlvT",
+        "assistantMessageID": "msg_25dbaea9a001pA0pGwmEbZ8NW7",
+        "ordinal": 0
+      }
+    },
+    {
+      "type": "session.text.delta",
+      "data": {
+        "sessionID": "ses_da2452005ffeLN7gXbfUiRTlvT",
+        "assistantMessageID": "msg_25dbaea9a001pA0pGwmEbZ8NW7",
+        "ordinal": 0,
+        "delta": "PROBE_OK"
+      }
+    },
+    {
+      "type": "session.text.ended",
+      "data": {
+        "sessionID": "ses_da2452005ffeLN7gXbfUiRTlvT",
+        "assistantMessageID": "msg_25dbaea9a001pA0pGwmEbZ8NW7",
+        "ordinal": 0,
+        "text": "PROBE_OK",
+        "native": {
+          "itemId": "msg_1c74dbb202ad451b83858248f85777b6"
+        }
+      }
+    },
+    {
+      "type": "session.step.streamed",
+      "data": {
+        "sessionID": "ses_da2452005ffeLN7gXbfUiRTlvT",
+        "assistantMessageID": "msg_25dbaea9a001pA0pGwmEbZ8NW7"
+      }
+    },
+    {
+      "type": "session.step.ended",
+      "data": {
+        "sessionID": "ses_da2452005ffeLN7gXbfUiRTlvT",
+        "assistantMessageID": "msg_25dbaea9a001pA0pGwmEbZ8NW7",
+        "finish": "stop",
+        "native": {
+          "responseId": "resp_ws_d1d1d5a74d8f43bc8bcbdfee38846022"
+        },
+        "tokens": {
+          "input": 19400,
+          "output": 5,
+          "reasoning": 0,
+          "cache": {
+            "read": 768,
+            "write": 0
+          }
+        },
+        "cost": 0
+      }
+    },
+    {
+      "type": "session.usage.updated",
+      "data": {
+        "sessionID": "ses_da2452005ffeLN7gXbfUiRTlvT",
+        "cost": 0,
+        "tokens": {
+          "input": 19400,
+          "output": 5,
+          "reasoning": 0,
+          "cache": {
+            "read": 768,
+            "write": 0
+          }
+        }
+      }
+    },
+    {
+      "type": "session.execution.succeeded",
+      "data": {
+        "sessionID": "ses_da2452005ffeLN7gXbfUiRTlvT"
+      }
+    }
+  ],
+  "transcript": [
+    {
+      "type": "idle",
+      "text": ""
+    },
+    {
+      "type": "assistant",
+      "text": "PROBE_OK"
+    },
+    {
+      "type": "user",
+      "text": "Reply with exactly: PROBE_OK"
+    }
+  ]
+}

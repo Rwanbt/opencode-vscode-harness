@@ -27,11 +27,24 @@ export interface MessageView {
   error?: string;
 }
 
+/** Tokens occupying the context window, as reported by the last assistant turn. */
+export interface UsageView {
+  /** input + output + reasoning + cache.read + cache.write of the last assistant message. */
+  tokens: number;
+  /** Current model context limit, when known. */
+  limit?: number;
+  cost?: number;
+}
+
 export interface SessionState {
   messages: MessageView[];
   status: 'idle' | 'running';
   /** Assistant message currently receiving deltas. */
   activeMessageID?: string;
+  /** Context usage of the current session (last assistant message). */
+  usage?: UsageView;
+  /** Session title, when the host knows it. */
+  title?: string;
 }
 
 export function emptyState(): SessionState {
@@ -78,7 +91,38 @@ export function historyToState(messages: SessionMessage[]): SessionState {
   for (const view of views) {
     view.streaming = false;
   }
-  return { messages: views, status: 'idle' };
+  return { messages: views, status: 'idle', usage: usageFromMessages(messages) };
+}
+
+/** Token accounting of the most recent assistant message, if any. */
+export function usageFromMessages(messages: readonly SessionMessage[] | readonly undefined[]): UsageView | undefined {
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    const message = messages[index];
+    if (message && message.type === 'assistant') {
+      return usageFromAssistant(message as AssistantMessage);
+    }
+  }
+  return undefined;
+}
+
+/** Sums `number | undefined` values without turning gaps into `NaN`. */
+function add(left: number | undefined, right: number | undefined): number {
+  return (left ?? 0) + (right ?? 0);
+}
+
+export function totalTokens(tokens: { input?: number; output?: number; reasoning?: number; cache?: { read?: number; write?: number } } | undefined): number {
+  if (!tokens) {
+    return 0;
+  }
+  return add(add(add(add(tokens.input, tokens.output), tokens.reasoning), tokens.cache?.read), tokens.cache?.write);
+}
+
+export function usageFromAssistant(message: AssistantMessage): UsageView {
+  const usage: UsageView = { tokens: totalTokens(message.tokens) };
+  if (message.cost !== undefined && Number.isFinite(message.cost)) {
+    usage.cost = message.cost;
+  }
+  return usage;
 }
 
 function toolToView(id: string, name: string, state: ToolState | undefined): ToolView {
@@ -230,6 +274,23 @@ export function applyEvent(state: SessionState, sessionID: string, event: { type
           metadata: (data.metadata as Record<string, unknown> | undefined) ?? undefined,
         }),
       }));
+    }
+    case 'session.usage.updated': {
+      const tokens = data.tokens as { input?: number; output?: number; reasoning?: number; cache?: { read?: number; write?: number } } | undefined;
+      const usage: UsageView = { tokens: totalTokens(tokens) };
+      if (typeof data.cost === 'number' && Number.isFinite(data.cost)) {
+        usage.cost = data.cost;
+      }
+      return { ...state, usage };
+    }
+    case 'session.message.updated': {
+      // The server re-publishes the stored assistant message (with tokens/cost)
+      // once a step completes; use it to refresh the context meter.
+      const message = data.message as SessionMessage | undefined;
+      if (!message || message.type !== 'assistant') {
+        return state;
+      }
+      return { ...state, usage: usageFromAssistant(message as AssistantMessage) };
     }
     case 'session.step.ended':
       return state;

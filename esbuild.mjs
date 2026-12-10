@@ -46,7 +46,13 @@ const webviewConfig = {
 
 /** @type {import('esbuild').BuildOptions} */
 const testConfig = {
-  entryPoints: ['src/core/opencodeClient.test.ts', 'src/core/eventReducer.test.ts', 'src/core/markdown.test.ts', 'src/core/desktopDiscovery.test.ts'],
+  entryPoints: [
+    'src/core/opencodeClient.test.ts',
+    'src/core/eventReducer.test.ts',
+    'src/core/markdown.test.ts',
+    'src/core/desktopDiscovery.test.ts',
+    'src/core/serverManager.test.ts',
+  ],
   bundle: true,
   format: 'cjs',
   platform: 'node',

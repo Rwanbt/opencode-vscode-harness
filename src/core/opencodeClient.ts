@@ -265,6 +265,14 @@ export async function readEventStream(
       dispatchFrame(buffer, onEvent);
     }
   } finally {
+    // Cancelling releases the underlying socket. `releaseLock()` alone leaves
+    // the TCP connection open, which keeps the server's SSE registrations (and
+    // its accept queue) alive across reconnects.
+    try {
+      await reader.cancel();
+    } catch {
+      // The stream may already be closed or errored; nothing to release.
+    }
     reader.releaseLock();
   }
 }
