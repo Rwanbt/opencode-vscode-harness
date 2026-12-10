@@ -11,12 +11,18 @@
  * import that only fails inside the extension host.
  */
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 
 const repo = resolve(dirname(new URL(import.meta.url).pathname), '..');
-const vsix = process.argv[2] ?? readdirSync(repo).filter((f) => f.endsWith('.vsix')).sort().pop();
+// Never pick the experimental build by accident: it declares a proposed API and
+// is *supposed* to be refused on a normal install.
+const vsix = process.argv[2] ?? readdirSync(repo)
+  .filter((f) => f.endsWith('.vsix') && !f.includes('proposed'))
+  .map((f) => ({ f, at: statSync(join(repo, f)).mtimeMs }))
+  .sort((a, b) => a.at - b.at)
+  .pop()?.f;
 if (!vsix) {
   console.error('smoke-install: no .vsix found — run `pnpm run package` first');
   process.exit(2);
@@ -39,7 +45,11 @@ function readWindowLogs(userData) {
     for (const entry of existsSync(winRoot) ? readdirSync(winRoot) : []) {
       if (!entry.startsWith('window')) continue;
       const candidates = [join(winRoot, entry, 'renderer.log'), join(winRoot, entry, 'exthost', 'exthost.log')];
-      for (const file of candidates) if (existsSync(file)) lines.push(...readFileSync(file, 'utf8').split('\n'));
+      for (const file of candidates) {
+        if (!existsSync(file)) continue;
+        const tag = process.env.SMOKE_DEBUG ? `${file}\t` : '';
+        lines.push(...readFileSync(file, 'utf8').split('\n').map((l) => tag + l));
+      }
     }
   }
   return lines;
@@ -104,12 +114,17 @@ try {
   const manifestPath = join(extensionsDir, installedDir, 'package.json');
   const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
   writeFileSync(manifestPath, JSON.stringify({ ...manifest, activationEvents: [...(manifest.activationEvents ?? []), 'onStartupFinished'] }, null, 2));
+  if (process.env.SMOKE_DEBUG) {
+    const after = JSON.parse(readFileSync(manifestPath, 'utf8'));
+    console.error(`probe: manifest=${manifestPath} proposals=${JSON.stringify(after.enabledApiProposals)} chatSessions=${'chatSessions' in (after.contributes ?? {})}`);
+  }
   const userData2 = join(root, 'userdata-probe');
   const second = await launchAndWait(userData2, base, (lines) => lines.some((l) => /_doActivateExtension rwanbt\.opencode-harness\b/i.test(l)));
   const probe = second.lines;
   if (process.env.SMOKE_DEBUG) console.error(`probe: launch2 lines=${probe.length} ok=${second.ok}`);
   const activated = probe.some((line) => /_doActivateExtension rwanbt\.opencode-harness\b/i.test(line));
   const errors = probe.filter((line) => /\[error\]/i.test(line) && /opencode/i.test(line));
+  if (process.env.SMOKE_DEBUG) console.error(`probe: activated=${activated} errors=${errors.length}\n${errors.join('\n')}`);
   if (!activated || errors.length) {
     console.error('smoke-install: activation probe failed\n' + [...errors, ...probe.filter((l) => /opencode|activate|activation/i.test(l))].slice(0, 20).join('\n'));
     process.exit(1);

@@ -146,10 +146,12 @@ function createWorkspace() {
 async function buildExtensionCopy(source, destination, { stripProposals, withProposals, entry }) {
   const manifest = JSON.parse(readFileSync(join(source, 'package.json'), 'utf8'));
   if (withProposals) {
-    // The published manifest declares no proposal (VS Code would refuse to
-    // activate a normal install); the experimental build adds it back, exactly
-    // like scripts/package-proposed.mjs.
-    manifest.enabledApiProposals = ['chatSessionsProvider'];
+    // The published manifest declares neither the proposal nor the chatSessions
+    // contribution (VS Code refuses to activate a normal install that declares
+    // either); the experimental build adds both, like scripts/package-proposed.mjs.
+    const extra = JSON.parse(readFileSync(join(source, 'scripts', 'proposed-chat-sessions.json'), 'utf8'));
+    manifest.enabledApiProposals = extra.enabledApiProposals;
+    manifest.contributes = { ...manifest.contributes, chatSessions: extra.chatSessions };
   }
   if (stripProposals) {
     delete manifest.enabledApiProposals;

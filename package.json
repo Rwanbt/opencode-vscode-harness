@@ -208,16 +208,6 @@
         ]
       }
     ],
-    "chatSessions": [
-      {
-        "type": "opencode",
-        "name": "opencode",
-        "displayName": "OpenCode V2",
-        "description": "OpenCode agent harness",
-        "icon": "media/icon.svg",
-        "when": "config.opencode.experimental.agentSessions"
-      }
-    ],
     "configuration": {
       "title": "OpenCode V2",
       "properties": {

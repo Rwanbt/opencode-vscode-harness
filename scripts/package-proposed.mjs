@@ -22,7 +22,9 @@ try {
     cpSync(join(repo, entry), join(stage, entry), { recursive: true });
   }
   const manifest = JSON.parse(readFileSync(join(stage, 'package.json'), 'utf8'));
-  manifest.enabledApiProposals = ['chatSessionsProvider'];
+  const extra = JSON.parse(readFileSync(join(repo, 'scripts', 'proposed-chat-sessions.json'), 'utf8'));
+  manifest.enabledApiProposals = extra.enabledApiProposals;
+  manifest.contributes.chatSessions = extra.chatSessions;
   manifest.description = `${manifest.description} (experimental build: requires --enable-proposed-api)`;
   writeFileSync(join(stage, 'package.json'), JSON.stringify(manifest, null, 2));
   execFileSync('pnpm', ['exec', 'vsce', 'package', '--no-dependencies', '--out', out], { cwd: stage, stdio: 'inherit' });
