@@ -77,6 +77,9 @@ const testConfig = {
     'src/core/accounts/manager.test.ts',
     // Connect your phone: OpenTunnel remote access + pairing QR code (docs/tunnel.md).
     'src/core/tunnel.test.ts',
+    // Context inspector (`inspect-context`) and the chat code blocks' LSP bridge (docs/host-protocol.md §12, §13).
+    'src/core/contextInspector.test.ts',
+    'src/core/lspBridge.test.ts',
   ],
   bundle: true,
   format: 'cjs',

@@ -460,6 +460,33 @@ export class OpenCodeClient {
     return data && typeof data === 'object' ? data : undefined;
   }
 
+  /**
+   * ADDED (context inspector): `GET /api/experimental/session/:id/context/raw?includePrompt=true`
+   * (`SessionContextUsage.RawInfo`): the wire-ordered prompt — one `system` part per system-prompt
+   * slice (verbatim text), one `tools` part with the JSON of every tool definition, then one part per
+   * active message. This is the only endpoint that exposes the *assembled* system prompt and the tool
+   * schemas; see `docs/host-protocol.md` §12. 404s on servers that predate it, which callers handle.
+   */
+  async contextRaw(sessionID: string, options: { includePrompt?: boolean } = {}): Promise<Record<string, unknown> | undefined> {
+    const payload = await this.request<Envelope<Record<string, unknown>>>('GET', `/api/experimental/session/${encodeURIComponent(sessionID)}/context/raw`, {
+      query: { includePrompt: options.includePrompt === false ? 'false' : 'true' },
+    });
+    const data = unwrap<Record<string, unknown>>(payload);
+    return data && typeof data === 'object' ? data : undefined;
+  }
+
+  /**
+   * ADDED (context inspector): `GET /api/experimental/session/:id/context/usage` with the per-tool labels
+   * the panel needs when `context/raw` is not available (`topItems` ≤ 50, the server's own cap).
+   */
+  async contextUsageDetailed(sessionID: string): Promise<Record<string, unknown> | undefined> {
+    const payload = await this.request<Envelope<Record<string, unknown>>>('GET', `/api/experimental/session/${encodeURIComponent(sessionID)}/context/usage`, {
+      query: { topItems: '50' },
+    });
+    const data = unwrap<Record<string, unknown>>(payload);
+    return data && typeof data === 'object' ? data : undefined;
+  }
+
   /** `GET /api/info → paths.tmp`, where uploads go (`<tmp>/uploads/<uuid>/`, §6.7). */
   async paths(): Promise<{ tmp?: string } | undefined> {
     const info = await this.info();

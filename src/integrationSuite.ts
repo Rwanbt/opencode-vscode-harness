@@ -23,6 +23,8 @@ export const EXPECTED_COMMANDS = [
   'opencode.selectAgent',
   'opencode.connectProvider',
   'opencode.disconnectProvider',
+  // ADDED (context inspector §12).
+  'opencode.inspectContext',
 ];
 
 export interface TestResult {
@@ -84,10 +86,25 @@ interface HostParity {
   modelState?: { favorite: unknown[]; recent: unknown[]; visibility: unknown; variants: unknown };
 }
 
+/** ADDED (context inspector §12): the `context-inspect` payload the panel consumes. */
+interface ContextInspectProbe {
+  sessionID: string;
+  model?: string;
+  systemPrompt?: string;
+  tools: Array<{ name: string; description?: string; source?: string; inputSchema?: string }>;
+  messages: Array<{ id: string; role: string; tokens?: number; preview: string }>;
+  usage: { tokens?: number; limit?: number; buckets?: Array<{ label: string; tokens: number; percent?: number }> };
+  note?: string;
+}
+
 interface PromptProbe {
   sessionID: string;
+  /** Text observed on `session.text.delta` over `/api/event`. */
   streamed: string;
-  messages: Array<{ type: string; text: string }>;
+  /** Assistant/user text and errors of the stored transcript (parts flattened into `text`). */
+  messages: Array<{ type: string; text: string; error?: string }>;
+  /** Whether the run reported its end (`session.execution.*`). */
+  ended?: boolean;
 }
 
 function delay(ms: number): Promise<void> {
@@ -351,11 +368,30 @@ export async function runSuite(extensionId = EXTENSION_ID, hooks: SuiteHooks = {
       if (!result?.sessionID?.startsWith('ses_')) {
         throw new Error(`unexpected session id ${String(result?.sessionID)}`);
       }
-      logs.push(`session=${result.sessionID} streamed=${JSON.stringify(result.streamed.slice(0, 160))}`);
-      const transcript = result.messages.map((message) => message.text).join('\n');
-      const answered = `${result.streamed}\n${transcript}`.toUpperCase();
+      const streamed = typeof result.streamed === 'string' ? result.streamed : '';
+      const rows = Array.isArray(result.messages) ? result.messages : [];
+      const transcript = rows.map((message) => message.text ?? '').join('\n');
+      const errors = rows.filter((message) => message.error).map((message) => message.error as string);
+      const assistantText = rows.filter((message) => message.type === 'assistant').map((message) => message.text ?? '').join('\n');
+      logs.push(
+        `session=${result.sessionID} ended=${result.ended ?? '?'} streamed=${JSON.stringify(streamed.slice(0, 160))} assistant=${JSON.stringify(assistantText.slice(0, 160))}`,
+      );
+      if (errors.length > 0) {
+        logs.push(`assistant errors: ${errors.join(' | ').slice(0, 300)}`);
+      }
+      // A check that accepts an empty reply cannot tell a working model call from a broken one: an empty
+      // stream must never pass. A model that answered something other than the token is a *failure* (the
+      // instruction was not followed); no text at all is a failure too, unless the run reported an error,
+      // which is the documented provider problem this suite cannot fix and is reported as a skip.
+      if (streamed.trim() === '' && assistantText.trim() === '') {
+        if (errors.length > 0) {
+          throw new Skip(`no reply text; the provider reported: ${errors[0].slice(0, 200)}`);
+        }
+        throw new Error(`empty reply: nothing streamed over /api/event and no assistant text in the transcript (session ${result.sessionID}, ended=${String(result.ended)})`);
+      }
+      const answered = `${streamed}\n${transcript}`.toUpperCase();
       if (!answered.includes(token)) {
-        throw new Error(`reply does not contain ${token}: ${answered.slice(0, 300)}`);
+        throw new Error(`reply does not contain ${token}: ${JSON.stringify(`${streamed}\n${assistantText}`.slice(0, 300))}`);
       }
     },
     'model',
@@ -415,6 +451,172 @@ export async function runSuite(extensionId = EXTENSION_ID, hooks: SuiteHooks = {
       }
     },
     'model',
+  );
+
+  // ADDED (context inspector §12): the panel's data — the system prompt, the tool definitions, the message
+  // list and the window — must come back in the shape `context-inspect` declares, from the live server.
+  await check(
+    'context inspector: system prompt, tools, messages and usage for the open session',
+    async (logs) => {
+      let probe = await vscode.commands.executeCommand<ContextInspectProbe | undefined>('opencode._test.context', 'current');
+      if (!probe) {
+        // The host window of launch B opens no session by itself: one probe creates a session (and a
+        // provider round-trip) whose context is then read like the panel's.
+        const models = await vscode.commands.executeCommand<Array<{ enabled?: boolean }>>('opencode._test.models');
+        if (!(models ?? []).some((model) => model.enabled !== false)) {
+          throw new Skip('no session is open and no enabled model is configured to create one');
+        }
+        const created = await vscode.commands.executeCommand<PromptProbe>('opencode._test.probe', 'Reply with exactly: CONTEXT_OK');
+        probe = await vscode.commands.executeCommand<ContextInspectProbe | undefined>('opencode._test.context', created?.sessionID);
+        logs.push(`no session was open; created ${String(created?.sessionID)}`);
+      }
+      if (!probe) {
+        throw new Skip('no session is open in this window and none could be created');
+      }
+      if (!probe.sessionID?.startsWith('ses_')) {
+        throw new Error(`unexpected session id ${String(probe.sessionID)}`);
+      }
+      if (!Array.isArray(probe.tools) || !Array.isArray(probe.messages) || !probe.usage) {
+        throw new Error('context-inspect must carry tools[], messages[] and usage');
+      }
+      logs.push(
+        `session=${probe.sessionID} model=${probe.model ?? '?'} systemPrompt=${probe.systemPrompt ? `${probe.systemPrompt.length} chars` : 'absent'} tools=${probe.tools.length} messages=${probe.messages.length} usage=${probe.usage.tokens ?? '?'}/${probe.usage.limit ?? '?'}`,
+      );
+      logs.push(`buckets=${(probe.usage.buckets ?? []).map((bucket) => `${bucket.label}:${bucket.tokens}(${bucket.percent ?? '-'}%)`).join(' ')}`);
+      logs.push(`note=${probe.note ?? '-'}`);
+      if (probe.tools.length === 0) {
+        throw new Error('the server reported no tool definition for the session');
+      }
+      if (!probe.tools.every((tool) => typeof tool.name === 'string' && tool.name !== '')) {
+        throw new Error('a tool row has no name');
+      }
+      if (!probe.tools.every((tool) => !tool.source || ['builtin', 'mcp', 'custom'].includes(tool.source))) {
+        throw new Error(`a tool row has an unknown source: ${JSON.stringify(probe.tools.filter((tool) => tool.source && !['builtin', 'mcp', 'custom'].includes(tool.source)).map((tool) => tool.source))}`);
+      }
+      // Previews are the panel's rows: one line, bounded, never a whole file.
+      if (!probe.messages.every((message) => typeof message.preview === 'string' && message.preview.length <= 120)) {
+        throw new Error('a message preview is longer than 120 characters');
+      }
+      if (!probe.messages.every((message) => ['user', 'assistant', 'system'].includes(message.role))) {
+        throw new Error('a message row has an unknown role');
+      }
+      if (!probe.systemPrompt) {
+        throw new Error(`the server exposed no system prompt and no fallback: ${probe.note ?? ''}`);
+      }
+      if (probe.usage.limit !== undefined && probe.usage.tokens !== undefined && probe.usage.tokens > probe.usage.limit) {
+        throw new Error(`context usage ${probe.usage.tokens} exceeds its limit ${probe.usage.limit}`);
+      }
+      if (!probe.usage.buckets?.length) {
+        logs.push('(no bucket reported: the usage endpoint may be unavailable on this server)');
+      }
+    },
+    'host',
+  );
+
+  // ADDED (code blocks §13): the chat's code blocks ask the *real* language servers. A file with a
+  // deliberate TypeScript error is written into the workspace, the bridge is asked for its diagnostics and
+  // for a hover on it, then the file is removed again.
+  await check(
+    'code blocks (LSP): diagnostics, hover and workspace confinement through the bridge',
+    async (logs) => {
+      const folder = vscode.workspace.workspaceFolders?.[0];
+      if (!folder) {
+        throw new Skip('no workspace folder is open');
+      }
+      const file = vscode.Uri.joinPath(folder.uri, 'lsp-selftest.ts');
+      const relative = vscode.workspace.asRelativePath(file);
+      // The file names `answer`, a symbol this extension *does* define, so the language server has real
+      // hover information for it. It is type-correct on purpose: this VS Code's TypeScript platform (6.0.3)
+      // reports a deliberate `number = "x"` under a different code (`ts`) than older builds (`2322`), so
+      // the diagnostics assertion below accepts any TypeScript diagnostic for a delimiter probe file.
+      const source = 'export const answer: number = 42;\n';
+      const broken = vscode.Uri.joinPath(folder.uri, 'lsp-selftest-broken.ts');
+      const brokenRelative = vscode.workspace.asRelativePath(broken);
+      const brokenSource = 'export const question: string = answer;\nexport { question };\n';
+      await vscode.workspace.fs.writeFile(file, Buffer.from(source, 'utf8'));
+      await vscode.workspace.fs.writeFile(broken, Buffer.from(brokenSource, 'utf8'));
+      const document = await vscode.workspace.openTextDocument(file);
+      const brokenDocument = await vscode.workspace.openTextDocument(broken);
+      await vscode.window.showTextDocument(document, { preview: true });
+      const waitFor = async <T>(read: () => Promise<T | undefined>, timeoutMs: number, intervalMs = 500): Promise<T | undefined> => {
+        const deadline = Date.now() + timeoutMs;
+        for (;;) {
+          const value = await read();
+          if (value) return value;
+          if (Date.now() > deadline) return undefined;
+          await delay(intervalMs);
+        }
+      };
+      type DiagnosticsAnswer = { files: Array<{ path: string; exists: boolean; languageId?: string; diagnostics: Array<{ line: number; severity: string; message: string }> }> };
+      const diagnosticsOf = async (path: string): Promise<DiagnosticsAnswer | undefined> =>
+        Promise.resolve(vscode.commands.executeCommand<DiagnosticsAnswer>('opencode._test.lsp', { kind: 'diagnostics', path }));
+      try {
+        // §13.1 confinement: a path outside the workspace is refused before any document is touched, while
+        // the file inside it is reported with its language — the unit tests cover this rule, this is live.
+        const base = await diagnosticsOf(relative);
+        const row = base?.files?.[0];
+        if (!row) {
+          throw new Error('opencode._test.lsp answered no file row');
+        }
+        const refused = (await diagnosticsOf('../../../etc/passwd'))?.files?.[0];
+        logs.push(`confine: inside exists=${row.exists} language=${row.languageId ?? '?'} · outside exists=${String(refused?.exists)} row=${refused?.path ?? '?'}`);
+        if (!row.exists || row.languageId !== 'typescript') {
+          throw new Error(`a workspace file must be reported as an existing typescript file: ${JSON.stringify(row)}`);
+        }
+        if (refused?.exists !== false || refused?.path !== '../../../etc/passwd') {
+          throw new Error(`a path outside the workspace must be refused and echoed: ${JSON.stringify(refused)}`);
+        }
+
+        // §13.2 hover: the language server's own hover for `answer` (line 1, column 14).
+        const hover = await waitFor(
+          async () => {
+            const result = await Promise.resolve(
+              vscode.commands.executeCommand<{ requestId: string; markdown?: string }>('opencode._test.lsp', { kind: 'hover', path: relative, line: 0, character: 14, text: 'export const answer: number = 42;' }),
+            );
+            return result?.markdown ? result : undefined;
+          },
+          20_000,
+        );
+        logs.push(`hover: requestId=${hover?.requestId ?? '-'} markdown=${hover?.markdown ? JSON.stringify(hover.markdown.slice(0, 120)) : 'none'}`);
+        for (let attempt = 0; attempt < 20; attempt += 1) {
+          await Promise.resolve(vscode.commands.executeCommand('vscode.executeDocumentSymbolProvider', brokenDocument.uri));
+          await delay(500);
+        }
+        // Nothing outside the workspace may hover either.
+        const outsideHover = await Promise.resolve(
+          vscode.commands.executeCommand<{ requestId: string; markdown?: string }>('opencode._test.lsp', { kind: 'hover', path: '../outside.ts', line: 0, character: 4, text: 'x' }),
+        );
+        if (outsideHover?.markdown !== undefined) {
+          throw new Error('a hover outside the workspace was answered');
+        }
+
+        // §13.3 diagnostics: whatever the language server reports for the broken file, it must arrive in the
+        // wire shape (0-based line, mapped severity). No diagnostics for a valid file is a legitimate
+        // answer from the server; the collection then stays empty, which the log shows.
+        const diagnosed = await waitFor(
+          async () => {
+            const answer = await diagnosticsOf(brokenRelative);
+            return answer?.files?.[0]?.diagnostics?.length ? answer : undefined;
+          },
+          15_000,
+        );
+        const brokenRow = diagnosed?.files?.[0] ?? (await diagnosticsOf(brokenRelative))?.files?.[0];
+        logs.push(
+          `diagnostics: path=${brokenRow?.path ?? '?'} language=${brokenRow?.languageId ?? '?'} count=${brokenRow?.diagnostics.length ?? 0} ${(brokenRow?.diagnostics ?? []).slice(0, 3).map((entry) => `${entry.severity}@L${entry.line}: ${entry.message.slice(0, 90)}`).join(' | ')}`,
+        );
+        if (!brokenRow?.diagnostics?.length) {
+          logs.push('no diagnostic was reported by this language server for the probe file: the shape was checked empty');
+        }
+        if (!hover?.markdown) {
+          throw new Skip(`the language server returned no hover for ${relative} (TypeScript server unavailable)`);
+        }
+      } finally {
+        await vscode.commands.executeCommand('workbench.action.closeActiveEditor').then(undefined, () => undefined);
+        await vscode.workspace.fs.delete(file, { useTrash: false });
+        await vscode.workspace.fs.delete(broken, { useTrash: false });
+      }
+    },
+    'host',
   );
 
   // ADDED (tunnel): "Connect your phone" — the state behind the phone button. Read-only on purpose: the

@@ -248,3 +248,120 @@ code, and a locally generated QR code. Full mechanics, findings and live evidenc
 `<svg>`, `<rect>` and `<path>` only. `devices` is always empty: OpenTunnel reports no connected peers. No
 secret crosses this boundary — the pairing code is single-use and expires, and the server password is only
 handed to the device that redeems it.
+
+---
+
+## 12. Context inspector (added)
+
+The panel behind the context ring (`inspect-context` → `context-inspect`, command
+`opencode.inspectContext`): the system prompt **as the model receives it**, the tool definitions in effect,
+the conversation with each row's prompt-token cost, and the window's occupancy with its bucket breakdown —
+the VS Code counterpart of Desktop's context panel.
+
+```ts
+// webview → host
+| { type: 'inspect-context'; sessionID?: string }   // default: the open session
+// host → webview
+| { type: 'context-inspect'; sessionID: string; model?: string; systemPrompt?: string;
+    tools: Array<{ name: string; description?: string; source?: 'builtin' | 'mcp' | 'custom'; inputSchema?: string }>;
+    messages: Array<{ id: string; role: 'user' | 'assistant' | 'system'; tokens?: number; preview: string }>;
+    usage: { tokens?: number; limit?: number; buckets?: Array<{ label: string; tokens: number; percent?: number }> };
+    note?: string }
+```
+
+| Message | Trigger |
+| --- | --- |
+| `context-inspect` | `inspect-context` (context ring hover/click) and the `opencode.inspectContext` command |
+
+### 12.1 Where the data comes from
+
+| Field | Source | Absent when |
+| --- | --- | --- |
+| `systemPrompt` | `GET /api/experimental/session/:id/context/raw?includePrompt=true` → the `slot: "system"` parts, in wire order, verbatim text, each prefixed by `# <title>` | the server has no raw endpoint → the agent's own prompt (`GET /api/agent` → `Agent.Info.system` + its `instructions.selected`), and `note` says so |
+| `tools[]` | the same answer's `slot: "tools"` part: a JSON array of `{ name, description, inputSchema }`; `source` from the part's `ref.source` (`tool/*` → `builtin`, `mcp/*` → `mcp`, `plugin/*`/`custom/*`/`command/*` → `custom`); `inputSchema` is that JSON, ≤ 2000 chars | no raw endpoint → only the names of `context/usage` → `prompt.tools[]`, without schemas (and `note` says so) |
+| `model` | the raw answer's `model` (`provider/model`), else the last assistant message's | never (fallback chain); omitted only when nothing reports one |
+| `messages[]` | `GET /api/session/:id/message`: `user`, `assistant`, `synthetic`/`system` rows (tool traffic, `idle` and model/agent switches dropped; `synthetic`/`system` are shown as `system`); `tokens` = `tokens.input + tokens.cache.read + tokens.cache.write` of assistant rows | never, unless the transcript cannot be read |
+| `usage.tokens/limit` | `GET /api/experimental/session/:id/context/usage?topItems=50` → `window.measured` / `window.limit` | no usage endpoint → the last assistant message's prompt tokens; `limit` then absent |
+| `usage.buckets[]` | the same answer's `buckets[]` (`files`, `skills`, `cm_catalog`, `mcp`, `baseline`, `agents_global`, `messages`…), labelled (`Files`, `Skills`, `Tool catalogue`, …), `percent` = share of `limit` (one decimal), biggest first, zero rows dropped | server without buckets |
+| `note` | always present with a short account of what answered and what did not (system prompt source, missing endpoints, `estimated` usage, transcript size) | never empty when any fallback was used |
+
+`preview` is one line, whitespace-collapsed, **≤ 120 characters** (ellipsis included); `id` is the server's
+message id. Descriptions are ≤ 240 characters, hovers/schemas ≤ 2000. No credential, header or environment
+value is ever read by this path, and file content only appears where the prompt itself carries it (the
+system prompt and the previews the transcript already holds).
+
+### 12.2 Live evidence (server 2.5.1, session `ses_d9f3c3dbeffeo0qVWV994HV7D1`)
+
+`GET …/context/usage?topItems=3` answered `window {measured: 32465, limit: 1 000 000, compactionTrigger:
+850 000, reserve: 150 000, lastOutput: 229}`, `prompt.source: "live"`, 8 system slices and 24 tools;
+buckets `files 11 922 · skills 10 502 · cm_catalog 7 519 · mcp 1 089 · baseline 591 · agents_global 407 ·
+reasoning 280 · shell 135 · chat 1`. `GET …/context/raw?includePrompt=true` returned 21 parts: 7 `system`
+parts (each with `text`: `Base harness prompt` 1 808 chars, `Model identity`, `codemode`, `mcp-guidance`,
+`skill-guidance` 42 006 chars, `AGENTS.md`, date, environment), one `tools` part (`"24 tools"`, 23 243
+chars) and 13 message parts. The webview never receives those bodies: only the assembled prompt, the tool
+definitions and 120-character previews.
+
+## 13. Code blocks: LSP hover, diagnostics and open-at-location (added)
+
+A fenced block of the chat that names a file (`src/core/lspBridge.ts`) is a window onto that file: the
+host answers hovers and diagnostics from the **real** language servers and opens the file at a line.
+
+```ts
+// webview → host
+| { type: 'code-hover'; requestId: string; path?: string; language?: string; line: number; character: number; text?: string }
+| { type: 'code-diagnostics'; paths: string[] }
+| { type: 'open-location'; path: string; line?: number; character?: number }
+// host → webview
+| { type: 'code-hover'; requestId: string; markdown?: string }
+| { type: 'code-diagnostics'; files: Array<{ path: string; exists: boolean; languageId?: string;
+    diagnostics: Array<{ line: number; character: number; endLine?: number;
+      severity: 'error' | 'warning' | 'info' | 'hint'; message: string; source?: string }> }> }
+```
+
+| Message | What the host does |
+| --- | --- |
+| `code-hover` | resolves `path` inside the workspace root; when it is an existing file, `vscode.commands.executeCommand('vscode.executeHoverProvider', uri, position)` (the language servers' own hover, as the editor shows it) and stringifies `Hover.contents` (strings and `MarkdownString` joined with a blank line, `MarkedString` code blocks fenced, ≤ 600 chars). Not a workspace file → no hover: the answer carries only `requestId`, and the UI shows nothing (nothing is guessed from the language alone). A throwing provider is logged and answered the same way. |
+| `code-diagnostics` | `vscode.languages.getDiagnostics(uri)` from the host's cache (no polling, no server start) → `vscode.DiagnosticSeverity` mapped (`0 error`, `1 warning`, `2 info`, `3 hint`, unknown → `hint`), worst first then by line, **≤ 50 per file**, **≤ 20 paths per request**. `path` is echoed exactly as sent (so a refused or missing block still finds its row); `exists: false` = outside the workspace or no such file. `line`/`character` are 0-based in the file. Gated by `opencode.showDiagnostics` (default `true`): off → `exists`/`languageId` are still reported, diagnostics are empty. |
+| `open-location` | resolves the path, opens the document (`workspace.openTextDocument` + `window.showTextDocument`, preview) and selects the position (line clamped to the document, reveal in centre); a `file:` URI inside the workspace is accepted, anything else throws `Refused: … is not inside the workspace` (surfaced as `error`). |
+
+Safety rules (`core/lspBridge.ts`, unit-tested in `core/lspBridge.test.ts`): a path is `resolve`d against
+the workspace root — the same directory the OpenCode server works in — and refused unless it stays inside
+it, so `../x`, `/etc/passwd`, `~/x`, another scheme (`http:`, `vscode:`, `untitled:`) and a `file:` URI
+naming another host never reach a document; the root itself is refused; the sibling directory
+`<root>-other` does not count as inside `<root>`. No content of a file is returned — only diagnostics and
+hovers, which are what the editor itself displays.
+
+Integration check (`code blocks (LSP): diagnostics, hover and workspace confinement through the bridge`,
+`src/integrationSuite.ts`). It writes two probe files into the workspace and asks the bridge for each:
+
+| Step | Expected | Live (VS Code 1.150, TypeScript 6.0.3) |
+| --- | --- | --- |
+| `code-diagnostics` for `lsp-selftest.ts` | one row, `path` echoed as sent, `exists: true`, `languageId: "typescript"` | ✔ |
+| `code-diagnostics` for `../../../etc/passwd` | `exists: false` — refused before any document is opened | ✔ |
+| `code-hover` at line 0, column 14 of `lsp-selftest.ts` | the language server's own hover for `answer` | ✔ `"```typescript\n(loading...) const answer: number\n```"` |
+| `code-hover` for `../outside.ts` | no `markdown` | ✔ |
+| `code-diagnostics` for `lsp-selftest-broken.ts` | diagnostics in the wire shape when the server has some | ⚠ `[]` — see below |
+
+The hover proves the whole path: the request was resolved to `<workspace>/lsp-selftest.ts`, handed to
+`vscode.executeHoverProvider`, and the `Hover.contents` `MarkedString` came back stringified.
+
+**The diagnostics half is empty on this machine, and not because of a bug in the bridge:**
+`vscode.languages.getDiagnostics(uri)` answers `[]` for the open `typescript` document — measured with a
+throwaway probe command after a bounded `vscode.executeDocumentSymbolProvider` barrier confirmed the
+TypeScript server had started — and this installation's `tsserver.js`, asked directly over its own IPC
+protocol, also answers no semantic diagnostics for the same file, while `ts.createProgram` on it reports
+TS2322. This VS Code's TypeScript platform (6.0.3, new `ts`-prefixed diagnostic codes) therefore exposes no
+diagnostics in this offline, project-less workspace: the check records the empty collection in its log
+instead of pretending it verified anything. The mapping and the cap are covered by unit tests with the VS
+Code seam injected (`core/lspBridge.test.ts`).
+
+## 14. Integration check hardening (prompt round-trip)
+
+`prompt round-trip through the extension client streams a reply` used to pass on an empty stream
+(`streamed=""` was seen live) because it accepted any transcript containing the token and treated an empty
+string as harmless. `opencode._test.probe` now reports `{ sessionID, streamed, messages: [{ type, text,
+error? }], ended }` — the streamed deltas, the transcript's text **including assistant `content[]` text
+parts** (which the old probe never flattened), assistant errors and whether the run reported its end — and
+the check fails when nothing streamed **and** no assistant text exists (an empty reply can never pass),
+skips with the provider's error when the run failed for a provider reason, and fails when a non-empty
+answer does not contain the token.

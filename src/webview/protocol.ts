@@ -148,6 +148,48 @@ export interface CustomProviderDTO {
   models: Array<{ id: string; name: string }>;
 }
 
+/**
+ * ADDED (context inspector, docs/host-protocol.md §12): answer to `inspect-context`.
+ *
+ * `systemPrompt` is the prompt the model actually receives (`GET …/context/raw`, verbatim slices with
+ * their labels as `# ` headers) when the server exposes it; otherwise it is the agent definition and
+ * `note` says so. `tools` are the definitions in effect (`source` from the definition's origin),
+ * `messages` the transcript rows with their prompt-token cost, and `usage` the window `measured`/`limit`
+ * plus the per-bucket breakdown. Previews are one line, ≤ 120 characters; nothing here is a secret and
+ * no file content beyond what the prompt itself carries is included.
+ */
+export interface ContextInspectDTO {
+  sessionID: string;
+  /** `provider/model` the session runs on. */
+  model?: string;
+  systemPrompt?: string;
+  tools: Array<{ name: string; description?: string; source?: 'builtin' | 'mcp' | 'custom'; inputSchema?: string }>;
+  messages: Array<{ id: string; role: 'user' | 'assistant' | 'system'; tokens?: number; preview: string }>;
+  usage: { tokens?: number; limit?: number; buckets?: Array<{ label: string; tokens: number; percent?: number }> };
+  /** Where the data came from, and what is missing. Absent when everything answered. */
+  note?: string;
+}
+
+/**
+ * ADDED (code blocks, §13): one file of a `code-diagnostics` answer. `path` is the key the webview sent
+ * (so a refused or missing file still matches its block); `line`/`character` are 0-based in that file.
+ */
+export interface CodeDiagnosticDTO {
+  line: number;
+  character: number;
+  endLine?: number;
+  severity: 'error' | 'warning' | 'info' | 'hint';
+  message: string;
+  source?: string;
+}
+
+export interface CodeDiagnosticsFileDTO {
+  path: string;
+  exists: boolean;
+  languageId?: string;
+  diagnostics: CodeDiagnosticDTO[];
+}
+
 export interface AgentOption {
   id: string;
   name: string;
@@ -394,7 +436,24 @@ export type HostToWebview =
       message?: string;
       /** Currently always empty — neither OpenTunnel nor the server reports connected devices. */
       devices?: Array<{ name: string; connectedAt: number }>;
-    };
+    }
+  /**
+   * ADDED (context inspector, §12): answer to `inspect-context` — the context panel's data, identical to
+   * `ContextInspectDTO`. Also posted by the `opencode.inspectContext` command (with the open session).
+   */
+  | ({ type: 'context-inspect' } & ContextInspectDTO)
+  /**
+   * ADDED (code blocks, §13): answer to `code-diagnostics`, one row per requested path, in request order
+   * (`files.length` ≤ 20, `diagnostics` ≤ 50 per file, errors first). `exists: false` = refused (outside
+   * the workspace) or no such file, and `diagnostics` is then empty.
+   */
+  | { type: 'code-diagnostics'; files: CodeDiagnosticsFileDTO[] }
+  /**
+   * ADDED (code blocks, §13): answer to `code-hover`, carrying the request id back. `markdown` is the
+   * language server's hover (`Hover.contents` stringified, ≤ 600 characters) or absent when there is
+   * none — a block whose `path` is not a workspace file gets no answer, nothing is guessed.
+   */
+  | { type: 'code-hover'; requestId: string; markdown?: string };
 
 export type WebviewToHost =
   | { type: 'ready' }
@@ -534,6 +593,20 @@ export type WebviewToHostParity =
   | { type: 'credential-rename'; id: string; label: string }
   /** ADDED (parity §9.19): remove a credential (`DELETE /api/credential/:id`). */
   | { type: 'credential-remove'; id: string; label?: string }
+  /** ADDED (context inspector, §12): ask for the context panel's data of a session (default: the open one). */
+  | { type: 'inspect-context'; sessionID?: string }
+  /**
+   * ADDED (code blocks, §13): the diagnostics of the files the blocks claim to show. `paths` are the
+   * block paths as written (workspace-relative, absolute or `file:`); at most 20 are answered.
+   */
+  | { type: 'code-diagnostics'; paths: string[] }
+  /**
+   * ADDED (code blocks, §13): a hover inside a fenced block. `line`/`character` are 0-based in the block
+   * (the host maps them onto the file of `path`); `text` is the hovered line's text, unused today.
+   */
+  | { type: 'code-hover'; requestId: string; path?: string; language?: string; line: number; character: number; text?: string }
+  /** ADDED (code blocks, §13): open `path` (workspace-relative or `file:`) at `line:character`, 0-based. */
+  | { type: 'open-location'; path: string; line?: number; character?: number }
   /**
    * ADDED (parity §9.25): create or update a custom OpenAI-compatible provider
    * in the user's global OpenCode config document, then `POST /api/location/reload`.

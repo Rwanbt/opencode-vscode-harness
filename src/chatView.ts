@@ -1,4 +1,5 @@
 import { randomBytes } from 'node:crypto';
+import { existsSync, statSync } from 'node:fs';
 import * as vscode from 'vscode';
 import { dedupeModels, providerLabel, providerRowsOf, selectableModels, subscriptionOf } from './core/catalog';
 import { applyEvent, appendUserMessage, emptyState, historyToState, SessionState, UsageView } from './core/eventReducer';
@@ -31,6 +32,9 @@ import { accountsByIntegration } from './webview/protocolQuota';
 // ADDED (tunnel): "Connect your phone" — OpenTunnel remote access + pairing QR code (`docs/tunnel.md`).
 import { readServiceConfigFile, TunnelService } from './core/tunnel';
 import { openDiff, type DiffDocumentProvider } from './core/diffHost';
+// ADDED (context inspector §12 + code blocks §13): the context panel's data and the chat's LSP bridge.
+import { inspectContext as buildContextInspect } from './core/contextInspector';
+import { createLspService, type LspService } from './core/lspBridge';
 
 import { ProviderAuthEvent, providerAuthMessage } from './core/providers';
 import {
@@ -43,7 +47,18 @@ import {
   SessionInfo,
   SessionMessage,
 } from './core/types';
-import type { CredentialDTO, FileDiffDTO, HostToWebview, ModelOption, ModelOptionDTO, SessionSummary, StateDTO, WebviewToHost, WebviewToHostParity } from './webview/protocol';
+import type {
+  ContextInspectDTO,
+  CredentialDTO,
+  FileDiffDTO,
+  HostToWebview,
+  ModelOption,
+  ModelOptionDTO,
+  SessionSummary,
+  StateDTO,
+  WebviewToHost,
+  WebviewToHostParity,
+} from './webview/protocol';
 
 export interface SharedState {
   client(): Promise<OpenCodeClient>;
@@ -156,6 +171,10 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
   private readonly lastMessages = new Map<string, SessionMessage[]>();
   /** ADDED (tunnel): "Connect your phone" state (OpenTunnel remote access + pairing code). */
   private readonly tunnel: TunnelService;
+  /** ADDED (code blocks §13): the language features behind `code-hover`/`code-diagnostics`/`open-location`. */
+  public readonly lsp: LspService;
+  /** ADDED (context inspector §12): the last `context-inspect` per session (for `opencode._test.context`). */
+  private readonly lastContextInspect = new Map<string, ContextInspectDTO>();
 
   constructor(
     private readonly extensionUri: vscode.Uri,
@@ -164,6 +183,39 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
     public readonly viewId: string = ChatViewProvider.viewType,
   ) {
     this.subscriptions.push(shared.onDidChangeSession((id) => void this.switchSession(id)));
+    // ADDED (code blocks §13): every VS Code call the bridge makes lives here, so the module itself stays
+    // testable without an extension host. Paths are resolved against the workspace root (the same directory
+    // the server works in) and anything outside it is refused before a document is ever touched.
+    this.lsp = createLspService(
+      {
+        root: () => this.shared.directory(),
+        fileUri: (path) => vscode.Uri.file(path),
+        executeHover: (uri, position) =>
+          Promise.resolve(vscode.commands.executeCommand('vscode.executeHoverProvider', uri, new vscode.Position(position.line, position.character))),
+        // `getDiagnostics(resource)` is synchronous and reads the host's cache: no polling, no server start.
+        getDiagnostics: (uri) => [[uri, vscode.languages.getDiagnostics(uri as vscode.Uri)]],
+        languageIdOf: (uri) => {
+          const target = uri as vscode.Uri;
+          try {
+            return vscode.workspace.textDocuments.find((document) => document.uri.fsPath === target.fsPath)?.languageId ?? undefined;
+          } catch {
+            return undefined;
+          }
+        },
+        exists: (path) => {
+          try {
+            return existsSync(path) && statSync(path).isFile();
+          } catch {
+            return false;
+          }
+        },
+        diagnosticsEnabled: () => vscode.workspace.getConfiguration('opencode').get<boolean>('showDiagnostics', true),
+      },
+      {
+        log: (line) => this.log.appendLine(line),
+        open: (path, line, character) => this.showLocation(path, line, character),
+      },
+    );
     this.usageLimits = new UsageLimitsStore({
       load: async () => (await this.client()).usageLimits(),
       onSnapshot: (snapshot) => this.onUsageLimits(snapshot),
@@ -1056,6 +1108,34 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
         await this.saveCustomProvider(message);
         return true;
       }
+      // ADDED (context inspector §12): the context panel (system prompt, tools, messages, usage).
+      case 'inspect-context': {
+        await this.inspectContext(message.sessionID);
+        return true;
+      }
+      // ADDED (code blocks §13): real language-server answers for the chat's fenced blocks.
+      case 'code-diagnostics': {
+        const answer = this.lsp.diagnostics({ paths: message.paths });
+        this.post(answer as unknown as HostToWebview);
+        return true;
+      }
+      case 'code-hover': {
+        const answer = await this.lsp.hover({
+          requestId: message.requestId,
+          path: message.path,
+          language: message.language,
+          line: message.line,
+          character: message.character,
+          text: message.text,
+        });
+        this.post(answer as unknown as HostToWebview);
+        return true;
+      }
+      case 'open-location': {
+        const where = await this.lsp.openLocation({ path: message.path, line: message.line, character: message.character });
+        this.log.appendLine(`[open-location] ${where}`);
+        return true;
+      }
       // ADDED (tunnel): "Connect your phone" (docs/tunnel.md). `start`/`stop` answer through `tunnel`.
       case 'tunnel-status':
         await this.tunnel.status();
@@ -1069,6 +1149,50 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
       default:
         return false;
     }
+  }
+
+  /**
+   * ADDED (context inspector §12): reads the context of a session and posts `context-inspect`.
+   *
+   * `context/raw?includePrompt=true` is the primary source (the assembled system prompt, the tool
+   * definitions, one part per active message); `context/usage` adds the window and the bucket
+   * breakdown; the transcript and the agents are the fallback for servers that have neither. A session
+   * with nothing to read at all is reported as `error` instead of an empty panel.
+   */
+  async inspectContext(sessionID: string | undefined = this.sessionID): Promise<ContextInspectDTO | undefined> {
+    if (!sessionID) {
+      throw new Error('Open a session first: its context is tied to the session.');
+    }
+    const client = await this.client();
+    const payload = await buildContextInspect(sessionID, {
+      raw: () => client.contextRaw(sessionID, { includePrompt: true }),
+      usage: () => client.contextUsageDetailed(sessionID),
+      messages: () => Promise.resolve(client.listMessages(sessionID) as unknown as SessionMessage[]),
+      agents: () => client.listAgents(),
+      model: () => this.sessionInfo.get(sessionID)?.model?.id,
+    });
+    this.lastContextInspect.set(sessionID, payload);
+    this.post({ type: 'context-inspect', ...payload } as unknown as HostToWebview);
+    this.log.appendLine(
+      `[context] ${sessionID}: ${payload.tools.length} tool(s), ${payload.messages.length} message(s), ${payload.usage.tokens ?? '?'}/${payload.usage.limit ?? '?'} tokens${payload.note ? ` — ${payload.note}` : ''}`,
+    );
+    return payload;
+  }
+
+  /** ADDED (context inspector §12): the last `context-inspect` of a session, for the integration suite. */
+  lastContext(sessionID: string | undefined = this.sessionID): ContextInspectDTO | undefined {
+    return sessionID ? this.lastContextInspect.get(sessionID) : undefined;
+  }
+
+  /** ADDED (code blocks §13): reveals the document at a 0-based position (already validated). */
+  private async showLocation(path: string, line: number, character: number): Promise<boolean> {
+    const document = await vscode.workspace.openTextDocument(vscode.Uri.file(path));
+    const position = new vscode.Position(Math.max(0, Math.min(line, document.lineCount - 1)), Math.max(0, character));
+    const editor = await vscode.window.showTextDocument(document, { preview: true });
+    const selection = new vscode.Selection(position, position);
+    editor.selection = selection;
+    editor.revealRange(new vscode.Range(position, position), vscode.TextEditorRevealType.InCenterIfOutsideViewport);
+    return true;
   }
 
   /**

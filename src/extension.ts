@@ -449,6 +449,13 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       view?.notifyServerReplaced();
       void vscode.window.showInformationMessage(`OpenCode: connected to ${server.baseUrl} (${server.origin}).`);
     }),
+    // ADDED (context inspector §12): reveals the chat and asks it for the context of the open session. It
+    // goes through `focusChat()`, so it works on whichever container this build shows (secondary sidebar or
+    // the activity-bar fallback).
+    vscode.commands.registerCommand('opencode.inspectContext', async () => {
+      await focusChat();
+      return view!.inspectContext(currentSessionID);
+    }),
     vscode.commands.registerCommand('opencode.openInDesktop', () => openInDesktop(currentSessionID)),
     vscode.commands.registerCommand('opencode.showLogs', () => channel.show(true)),
     vscode.commands.registerCommand('opencode.connectProvider', async (providerID?: string) => {
@@ -603,14 +610,38 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     // ADDED (tunnel): the "Connect your phone" state the webview would receive. Read-only: it never
     // starts or stops remote access, so the integration suite can check the wire shape offline.
     vscode.commands.registerCommand('opencode._test.tunnel', async () => view?.lastTunnel ?? { status: 'off' }),
+    // ADDED (context inspector §12): one `context-inspect` read for a session id (`'current'` = the open
+    // session), so the integration suite can check the wire shape the panel consumes.
+    vscode.commands.registerCommand('opencode._test.context', async (sessionID?: string) => {
+      const id = !sessionID || sessionID === 'current' ? currentSessionID : sessionID;
+      if (!id) {
+        return undefined;
+      }
+      return view!.inspectContext(id);
+    }),
+    // ADDED (code blocks §13): drives the same bridge the chat's code blocks use (`code-hover`,
+    // `code-diagnostics`, `open-location`), so the suite can check the real language servers.
+    vscode.commands.registerCommand('opencode._test.lsp', async (request: { kind: 'hover' | 'diagnostics'; path: string; line?: number; character?: number; text?: string } | undefined) => {
+      const bridge = view!.lsp;
+      if (request?.kind === 'hover') {
+        return bridge.hover({ requestId: 'test', path: request.path, line: request.line ?? 0, character: request.character ?? 0, text: request.text });
+      }
+      return bridge.diagnostics({ paths: request?.path ? [request.path] : [] });
+    }),
     vscode.commands.registerCommand('opencode._test.models', async () => {
       const client = await getClient();
       return client.listModels();
     }),
+    // CHANGED (integration check): the probe now reports everything the check needs to tell a real reply
+    // from an empty one — the text streamed over `/api/event`, the assistant text and errors of the stored
+    // transcript, whether the run ended — instead of a bare `streamed` string that could be `""` while the
+    // model had in fact answered (the deltas were observed from a flush the probe no longer waits on, and
+    // the transcript's `text` was never read for assistant messages, whose parts live in `content`).
     vscode.commands.registerCommand('opencode._test.probe', async (text: string) => {
       const client = await getClient();
       const session = await client.createSession({ title: 'opencode-harness selftest', directory: directory(), agent: 'build' });
-      const messages: string[] = [];
+      const deltas: string[] = [];
+      let ended = false;
       const controller = new AbortController();
       const stream = client
         .subscribe((event) => {
@@ -618,21 +649,47 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
             return;
           }
           if (event.type === 'session.text.delta' && typeof event.data?.delta === 'string') {
-            messages.push(event.data.delta);
+            deltas.push(event.data.delta);
           }
           if (event.type.startsWith('session.execution.')) {
+            ended = true;
             controller.abort();
           }
         }, controller.signal)
         .catch(() => undefined);
       await client.prompt(session.id, { text });
-      await Promise.race([stream, new Promise((resolve) => setTimeout(resolve, 60000))]);
+      await Promise.race([stream, new Promise((resolve) => setTimeout(resolve, 90000))]);
       controller.abort();
-      const history = await client.listMessages(session.id);
+      // The transcript settles — and the server persists the assistant's parts — a moment after the run
+      // event, so read it until an assistant message with text appears (bounded, never an empty pass).
+      const collect = async (): Promise<Array<{ type: string; text: string; error?: string }>> => {
+        const history = (await client.listMessages(session.id)) as unknown as Array<Record<string, any>>;
+        return history.map((message) => {
+          const content = Array.isArray(message.content) ? (message.content as Array<Record<string, any>>) : [];
+          const text = [
+            typeof message.text === 'string' ? message.text : '',
+            ...content.filter((part) => part?.type === 'text' && typeof part.text === 'string').map((part) => String(part.text)),
+          ]
+            .filter((piece) => piece !== '')
+            .join('\n');
+          return {
+            type: String(message.type ?? ''),
+            text,
+            ...(message.error ? { error: JSON.stringify(message.error).slice(0, 300) } : {}),
+          };
+        });
+      };
+      const answered = (rows: Array<{ type: string; text: string }>): boolean => rows.some((row) => row.type === 'assistant' && row.text.trim() !== '');
+      let rows = await collect();
+      for (let attempt = 0; attempt < 20 && !answered(rows); attempt += 1) {
+        await new Promise((resolve) => setTimeout(resolve, 500));
+        rows = await collect();
+      }
       return {
         sessionID: session.id,
-        streamed: messages.join(''),
-        messages: history.map((message) => ({ type: message.type, text: (message as { text?: string }).text ?? '' })),
+        streamed: deltas.join(''),
+        messages: rows,
+        ended,
       };
     }),
   );
