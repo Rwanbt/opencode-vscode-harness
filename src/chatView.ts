@@ -111,6 +111,8 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
   private readonly usageLimits: UsageLimitsStore;
   /** ADDED (parity §9.17): the last `GET /api/mcp` answer (MCP sign-in). */
   private mcpServers: McpServerInfo[] = [];
+  /** ADDED (parity §9.17): servers whose OAuth sign-in is running. */
+  private readonly mcpSignIns = new Set<string>();
   /** ADDED (parity §9.19): the last credential summaries (values never kept). */
   public credentials: CredentialDTO[] = [];
   /** ADDED (parity §9.25): the last `GET /api/config` answer. */
@@ -929,7 +931,12 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
         return true;
       }
       case 'mcp-signin': {
-        await this.signInMcp(message.server);
+        // The sign-in can wait minutes for the browser: it must not hold the
+        // message pipeline, so it runs in the background and reports through
+        // `provider-auth`.
+        void this.signInMcp(message.server).catch((error: unknown) => {
+          this.post({ type: 'error', message: describe(error) });
+        });
         return true;
       }
       case 'open-usage': {
@@ -973,39 +980,53 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
    */
   private async signInMcp(server: string): Promise<void> {
     const client = await this.client();
+    if (this.mcpSignIns.has(server)) {
+      throw new Error(`A sign-in for ${server} is already running.`);
+    }
     const info = this.mcpServers.find((entry) => entry.name === server) ?? (await client.listMcp().catch(() => [])).find((entry) => entry.name === server);
-    const integrationID = info?.integrationID;
+    if (info?.status?.status !== 'needs_auth') {
+      throw new Error(`${server} does not need a sign-in (status: ${info?.status?.status ?? 'unknown'}).`);
+    }
+    const integrationID = info.integrationID;
     if (!integrationID) {
       throw new Error(`${server} does not report an integration to sign in with.`);
     }
     const integration = await client.getIntegration(integrationID);
     const method = (integration.methods ?? []).find((entry) => entry.type === 'oauth' && ((entry as { form?: unknown[] }).form ?? []).length === 0);
     if (!method || method.type !== 'oauth') {
+      // §5: servers with an interactive form are refused, exactly like the TUI.
       throw new Error(`${integration.name} requires an interactive authentication form, which the panel cannot drive. Sign in from the desktop app.`);
     }
-    const attempt = await client.startOauth(integration.id, { methodID: method.id });
-    this.oauthAttempts.set(integration.id, attempt.attemptID);
-    this.post(providerAuthMessage({ phase: 'url', integrationID: integration.id, methodID: method.id, url: attempt.url, instructions: attempt.instructions, attemptID: attempt.attemptID }));
-    void vscode.env.openExternal(vscode.Uri.parse(attempt.url)).then(undefined, () => undefined);
-    const deadline = Date.now() + 5 * 60 * 1000;
-    while (Date.now() < deadline) {
-      await new Promise((resolve) => setTimeout(resolve, 1200));
-      const status = await client.oauthStatus(integration.id, attempt.attemptID).catch(() => undefined);
-      if (!status) continue;
-      if (status.status === 'complete') {
-        this.oauthAttempts.delete(integration.id);
-        this.post(providerAuthMessage({ phase: 'done', integrationID: integration.id, methodID: method.id, attemptID: attempt.attemptID }));
-        await client.connectMcp(server).catch(() => undefined);
-        await this.refreshMcp();
-        return;
+    this.mcpSignIns.add(server);
+    this.log.appendLine(`[mcp] ${server}: starting the ${integration.id}/${method.id} sign-in`);
+    try {
+      const attempt = await client.startOauth(integration.id, { methodID: method.id });
+      this.oauthAttempts.set(integration.id, attempt.attemptID);
+      this.post(providerAuthMessage({ phase: 'url', integrationID: integration.id, methodID: method.id, url: attempt.url, instructions: attempt.instructions, attemptID: attempt.attemptID }));
+      void vscode.env.openExternal(vscode.Uri.parse(attempt.url)).then(undefined, () => undefined);
+      const deadline = Date.now() + 5 * 60 * 1000;
+      while (Date.now() < deadline) {
+        await new Promise((resolve) => setTimeout(resolve, 1200));
+        const status = await client.oauthStatus(integration.id, attempt.attemptID).catch(() => undefined);
+        if (!status) continue;
+        if (status.status === 'complete') {
+          this.oauthAttempts.delete(integration.id);
+          this.post(providerAuthMessage({ phase: 'done', integrationID: integration.id, methodID: method.id, attemptID: attempt.attemptID }));
+          await client.connectMcp(server).catch(() => undefined);
+          await this.refreshMcp();
+          return;
+        }
+        if (status.status === 'failed' || status.status === 'expired') {
+          this.oauthAttempts.delete(integration.id);
+          const message = status.status === 'failed' ? status.message : 'The sign-in attempt expired.';
+          this.post(providerAuthMessage({ phase: 'error', integrationID: integration.id, methodID: method.id, attemptID: attempt.attemptID, message }));
+          return;
+        }
       }
-      if (status.status === 'failed' || status.status === 'expired') {
-        this.oauthAttempts.delete(integration.id);
-        this.post(providerAuthMessage({ phase: 'error', integrationID: integration.id, methodID: method.id, attemptID: attempt.attemptID, message: status.status === 'failed' ? status.message : 'The sign-in attempt expired.' }));
-        return;
-      }
+      this.post(providerAuthMessage({ phase: 'error', integrationID: integration.id, methodID: method.id, attemptID: attempt.attemptID, message: 'The sign-in attempt timed out.' }));
+    } finally {
+      this.mcpSignIns.delete(server);
     }
-    this.post(providerAuthMessage({ phase: 'error', integrationID: integration.id, methodID: method.id, attemptID: attempt.attemptID, message: 'The sign-in attempt timed out.' }));
   }
 
   /** `save-custom-provider` (§9.25): config document + key store + reload. */
@@ -1027,7 +1048,8 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
     if (result.warnings.length > 0) {
       this.post({ type: 'error', message: result.warnings.join(' ') });
     }
-    await this.refreshCustomProviders();
+    // Re-read the documents after the reload: the server may normalise them.
+    await this.refreshCustomProviders().catch(() => undefined);
     await this.refreshCatalog();
     await Promise.all([this.refreshProviders().catch(() => undefined), this.refreshCredentials().catch(() => undefined)]);
     this.post({ type: 'connection', status: 'ready', detail: `Provider ${result.provider.name} saved — reloading` });
