@@ -1,7 +1,7 @@
 /** Quota ring + floating quota panel (reproduces dsh-model-quota-panel). */
 import { countdown, el, ringSvg } from './dom';
 import { footerItem, openCustom, popOwner } from './overlay';
-import { store } from './store';
+import { post, store } from './store';
 import { meterPercentOf, pickQuotaProvider, type QuotaProvider } from './protocolQuota';
 
 const TINTS = ['color-mix(in srgb, var(--vscode-foreground) 45%, transparent)', '#a78bfa', 'var(--vscode-charts-blue, #3794ff)', 'var(--vscode-charts-green, #89d185)'];
@@ -59,6 +59,14 @@ function section(p: QuotaProvider, headline: boolean): HTMLElement {
   const head = el('div', 'q-head');
   head.append(el('span', 'name', p.label));
   if (p.plan) head.append(el('span', 'badge', p.plan));
+  const account = (p as QuotaProvider & { account?: { credentialID: string; label?: string; active?: boolean } }).account;
+  if (account?.active) head.append(el('span', 'badge accent', 'active'));
+  else if (account) {
+    const use = el('button', 'link', 'Use');
+    use.title = 'Switch OpenCode to this account';
+    use.addEventListener('click', (e) => { e.stopPropagation(); post({ type: 'credential-activate', id: account.credentialID }); });
+    head.append(use);
+  }
   const pct = meterPercentOf(p);
   if (pct !== undefined) head.append(el('span', 'pct', headline ? `${pct} % used` : `${pct} %`));
   sec.append(head);

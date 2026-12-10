@@ -76,6 +76,28 @@ export function openModelPicker(anchor: HTMLElement): void {
           });
           list.append(head);
           if (isCollapsed) return;
+          if (id.startsWith('p:')) {
+            const pid = id.slice(2);
+            const accounts = store.credentials.filter((c) => c.integrationID === pid || (pid.startsWith('opencode') && c.integrationID.startsWith('opencode') && c.integrationID === pid));
+            if (accounts.length > 1) {
+              const chips = el('div', 'variant-chips accounts');
+              for (const a of accounts) {
+                const c = el('button', 'chip-btn', a.label || a.id.slice(-6));
+                c.dataset.selected = String(!!a.active);
+                c.title = a.active ? 'Active account' : 'Switch to this account';
+                c.addEventListener('mousedown', (e) => e.preventDefault());
+                c.addEventListener('click', (e) => {
+                  e.stopPropagation();
+                  if (a.active) return;
+                  store.credentials = store.credentials.map((x) => (x.integrationID === a.integrationID ? { ...x, active: x.id === a.id } : x));
+                  post({ type: 'credential-activate', id: a.id });
+                  draw();
+                });
+                chips.append(c);
+              }
+              list.append(chips);
+            }
+          }
           for (const m of models) list.append(row(m, !!opts.showProvider || searching));
         };
         const row = (m: ModelDTO, showProvider: boolean): HTMLElement => {
@@ -126,6 +148,7 @@ export function openModelPicker(anchor: HTMLElement): void {
           const favs = store.prefs.favorites.map((f) => pool.find((m) => key(m) === key(f))).filter((m): m is ModelDTO => !!m);
           favs.forEach((m) => used.add(key(m)));
           section('fav', '★ Favorites', favs, { showProvider: true });
+          if (!favs.length) list.append(el('div', 'pop-tip', '☆ Click a star (or Ctrl+F on the highlighted model) to pin favorites here'));
           const recents = store.prefs.recent.map((f) => pool.find((m) => key(m) === key(f))).filter((m): m is ModelDTO => !!m && !used.has(key(m)));
           recents.forEach((m) => used.add(key(m)));
           section('recent', 'Recent', recents, { showProvider: true });
@@ -160,6 +183,15 @@ export function openModelPicker(anchor: HTMLElement): void {
         active = Math.min(active, Math.max(0, flat.length - 1));
         list.querySelector('[data-active=true]')?.scrollIntoView({ block: 'nearest' });
       };
+      const onKey = (e: KeyboardEvent): void => {
+        if ((e.ctrlKey || e.metaKey) && (e.key === 'f' || e.key === 'F')) {
+          const m = flat[active];
+          if (m) { e.preventDefault(); toggleFavorite(m); draw(); }
+        }
+      };
+      document.addEventListener('keydown', onKey, true);
+      const stop = new MutationObserver(() => { if (root.hidden) { document.removeEventListener('keydown', onKey, true); stop.disconnect(); } });
+      stop.observe(root, { attributes: true, attributeFilter: ['hidden'] });
       setNav({
         move: (d) => { active = Math.max(0, Math.min(flat.length - 1, active + d)); draw(); },
         pick: () => { const m = flat[active]; if (!m) return false; closePopover(); selectModel(m); return true; },

@@ -335,8 +335,9 @@ button { font: inherit; color: inherit; }
 .row-act { flex: none; border: 0; background: transparent; color: var(--oc-faint); cursor: pointer; border-radius: var(--radius-sm); height: 20px; display: inline-flex; align-items: center; gap: 3px; padding: 0 4px; font-size: 11px; }
 .row-act svg { width: 13px; height: 13px; }
 .row-act:hover { background: var(--oc-hover); color: var(--oc-text); }
-.row-act.star { opacity: 0; width: 20px; justify-content: center; padding: 0; }
-.model-row:hover .row-act.star, .row-act.star.on { opacity: 1; }
+.row-act.star { opacity: .35; width: 22px; justify-content: center; padding: 0; }
+.model-row:hover .row-act.star { opacity: .8; }
+.row-act.star.on, .row-act.star:hover { opacity: 1; }
 .row-act.star.on { color: #e3b341; }
 .row-act.effort.open { color: var(--oc-accent); }
 .variant-chips { display: flex; flex-wrap: wrap; gap: 4px; padding: 2px 8px 8px 30px; }
@@ -440,3 +441,5 @@ kbd { font-family: var(--mono); font-size: 11px; min-width: 18px; height: 18px; 
 .card-row.tall { flex-wrap: wrap; row-gap: 6px; }
 .card-row.tall > .grow { min-width: 140px; }
 .row-actions { margin-left: auto; }
+.pop-tip { font-size: 11px; color: var(--oc-faint); padding: 4px 10px 6px; }
+.variant-chips.accounts { padding: 0 8px 6px 10px; }
