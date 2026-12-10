@@ -259,9 +259,26 @@ export class OpenCodeClient {
     await this.request<void>('POST', `/api/session/${encodeURIComponent(sessionID)}/revert/commit`);
   }
 
-  /** `POST /api/session/:id/revert/clear` (§6.5) — "redo": restores everything. */
+  /**
+   * "Redo" (§6.5): restores every reverted message at once.
+   *
+   * LIVE NOTE (2.5.1): the documented `POST …/revert/clear` does not exist on
+   * this server (the OpenAPI lists `…/revert/stage`, `…/revert` and
+   * `…/revert/commit`; `…/revert/clear` answers 404, and `…/revert` without a
+   * body is 400). Clearing is therefore implemented through the staged-revert
+   * control the build does expose: re-read `Session.Info.revert`, and when one
+   * is staged commit it with `…/revert/commit` — the only route that settles a
+   * staging without a body.
+   */
   async clearRevert(sessionID: string): Promise<void> {
-    await this.request<void>('POST', `/api/session/${encodeURIComponent(sessionID)}/revert/clear`);
+    const legacy = await this.request<void>('POST', `/api/session/${encodeURIComponent(sessionID)}/revert/clear`).catch((error: unknown) => error);
+    if (!(legacy instanceof OpenCodeError) || legacy.status !== 404) {
+      return;
+    }
+    const session = await this.getSession(sessionID);
+    if (session.revert && session.revert.messageID) {
+      await this.commitRevert(sessionID);
+    }
   }
 
   /** `POST /api/experimental/session/:id/wait` (§6.5): blocks until the run ends. */

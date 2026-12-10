@@ -81,6 +81,9 @@ const testConfig = {
   outExtension: { '.js': '.cjs' },
   external: ['vscode'],
   sourcemap: 'inline',
+  // The host parity modules pull in the quota collector (`modelCatalog` ←
+  // `collector`); node:test owns `describe`/`it` through this alias.
+  banner: { js: "(() => { const t = require('node:test'); globalThis.describe ??= t.describe; globalThis.it ??= t.it; })();" },
   logLevel: 'info',
 };
 
