@@ -157,15 +157,18 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
         <span class="chevron" data-icon="chevron"></span>
       </button>
       <div class="header-actions">
+        <button id="back-parent" class="icon-btn" title="Back to parent session" data-icon="back" hidden></button>
         <div id="context-ring" class="context-ring" tabindex="0" role="img" aria-label="Context usage"></div>
+        <button id="quota-ring" class="quota-ring" title="Subscription quotas" aria-haspopup="dialog"></button>
         <button id="new-session" class="icon-btn" title="New session" data-icon="plus"></button>
       </div>
     </header>
     <main id="messages" class="messages"></main>
     <footer class="dock">
+      <div id="banners" class="banners"></div>
       <div class="composer" id="composer">
         <div id="context-chips" class="chips"></div>
-        <textarea id="input" rows="1" placeholder="Ask anything…  « @ » for context"></textarea>
+        <textarea id="input" rows="1" placeholder="Ask anything…  « / » commands · « @ » files &amp; agents"></textarea>
         <div class="composer-footer">
           <div class="composer-left">
             <button id="agent-trigger" class="pill" title="Agent"><span id="agent-label">Build</span><span class="chevron" data-icon="chevron"></span></button>
@@ -241,6 +244,16 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 
   private readonly modelLimits = new Map<string, number>();
 
+  /** Model of the active conversation (for the quota ring). */
+  public activeModel: { providerID: string; modelID: string } | undefined;
+  /** Optional extra webview message handler (quota/accounts feature). */
+  public extraHandler: ((message: unknown) => boolean) | undefined;
+
+  /** Posts a message defined outside protocol.ts (quota/accounts). */
+  postRaw(message: unknown): void {
+    this.post(message as HostToWebview);
+  }
+
   private post(message: HostToWebview): void {
     if (!this.view) {
       this.queue.push(message);
@@ -251,6 +264,9 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 
   private async handleMessage(message: WebviewToHost): Promise<void> {
     try {
+      if (this.extraHandler?.(message)) {
+        return;
+      }
       switch (message.type) {
         case 'ready': {
           for (const queued of this.queue.splice(0, this.queue.length)) {
@@ -277,6 +293,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
           this.shared.setSessionID(message.sessionID);
           return;
         case 'select-model':
+          this.activeModel = { providerID: message.providerID, modelID: message.modelID };
           await this.selectModel(message.providerID, message.modelID);
           return;
         case 'select-agent':
@@ -473,6 +490,9 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
       primaryAgents.push({ id: 'build', name: 'Build' }, { id: 'plan', name: 'Plan' });
     }
     this.agents = agents;
+    if (current) {
+      this.activeModel = { providerID: current.providerID, modelID: current.modelID };
+    }
     const rows = providerRowsOf(visibleModels, providers, integrations);
     this.post({
       type: 'catalog',

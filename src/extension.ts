@@ -1,3 +1,4 @@
+import { registerQuotaFeature } from './core/quota';
 import { execFile } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -51,7 +52,11 @@ export function workspaceDirectory(): string {
   return folders[0].uri.fsPath;
 }
 
+let lastClient: OpenCodeClient | undefined;
 async function getClient(): Promise<OpenCodeClient> {
+  return (lastClient = await getClientInner());
+}
+async function getClientInner(): Promise<OpenCodeClient> {
   if (!manager) {
     throw new Error('OpenCode server manager is not initialised');
   }
@@ -284,6 +289,17 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   };
 
   view = new ChatViewProvider(context.extensionUri, shared, channel);
+  {
+    const chatView = view;
+    const quota = registerQuotaFeature(context, (message) => chatView.postRaw(message), () => chatView.activeModel, {
+      credentialApi: () => {
+        void getClient().catch(() => undefined);
+        return lastClient as never;
+      },
+    });
+    chatView.extraHandler = (message) => quota.handle(message as never);
+    context.subscriptions.push({ dispose: () => quota.dispose() });
+  }
   context.subscriptions.push(
     vscode.window.registerWebviewViewProvider(ChatViewProvider.viewType, view, { webviewOptions: { retainContextWhenHidden: true } }),
     view,

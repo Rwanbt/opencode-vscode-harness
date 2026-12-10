@@ -171,11 +171,11 @@ button { font: inherit; color: inherit; }
 .submit {
   width: 28px; height: 28px; border-radius: var(--radius-md); border: 0; cursor: pointer; margin-left: 4px;
   display: inline-flex; align-items: center; justify-content: center;
-  background: var(--vscode-button-background); color: var(--vscode-button-foreground);
-  background-image: linear-gradient(180deg, rgba(255,255,255,.18), rgba(255,255,255,0));
+  background: var(--oc-layer-04); color: var(--oc-text);
+  background-image: linear-gradient(180deg, rgba(255,255,255,.08), rgba(255,255,255,0));
   box-shadow: var(--oc-elev-raised);
 }
-.submit:hover { background-color: var(--vscode-button-hoverBackground); }
+.submit:hover { background-color: color-mix(in srgb, var(--vscode-foreground) 22%, var(--oc-bg)); }
 .submit:disabled { opacity: .4; cursor: not-allowed; }
 .submit[data-running=true] { background: var(--oc-text); color: var(--oc-bg); background-image: none; }
 
@@ -223,3 +223,73 @@ button { font: inherit; color: inherit; }
 .pop-item .check svg { width: 14px; height: 14px; }
 .pop-item[data-selected=true] .name { font-weight: 500; }
 .pop-empty { padding: 12px; color: var(--oc-faint); text-align: center; }
+
+/* ---------- quota ring (next to context ring) ---------- */
+.quota-ring {
+  display: inline-flex; align-items: center; gap: 5px; height: 28px; padding: 0 6px; border: 0; cursor: pointer;
+  border-radius: var(--radius-md); background: transparent; color: var(--oc-muted); font-size: 11px; font-variant-numeric: tabular-nums;
+}
+.quota-ring:hover, .quota-ring[aria-expanded=true] { background: var(--oc-hover); color: var(--oc-text); }
+.quota-ring svg { width: 14px; height: 14px; transform: rotate(-90deg); }
+.quota-ring .bg { stroke: var(--oc-layer-04); }
+.quota-ring .fg { stroke: var(--oc-muted); transition: stroke-dasharray .35s cubic-bezier(.65,0,.35,1); }
+
+/* ---------- panels (quota / providers) ---------- */
+.panel { width: 264px; max-height: min(70vh, 460px); overflow-y: auto; padding: 12px; font-size: 12px; line-height: 20px; }
+.panel h3 { margin: 0 0 6px; font-size: 11px; font-weight: 500; color: var(--oc-faint); text-transform: none; }
+.q-section { padding: 8px 0; border-top: .5px solid var(--oc-border); }
+.q-section:first-of-type { border-top: 0; padding-top: 0; }
+.q-head { display: flex; align-items: center; gap: 6px; }
+.q-head .name { font-weight: 500; color: var(--oc-text); flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.q-head .pct { font-variant-numeric: tabular-nums; color: var(--oc-muted); }
+.badge { font-size: 10px; line-height: 16px; padding: 0 5px; border-radius: var(--radius-sm); background: var(--oc-layer-03); color: var(--oc-muted); text-transform: uppercase; letter-spacing: .02em; }
+.q-bar { display: flex; gap: 2px; height: 6px; margin: 6px 0 4px; border-radius: 999px; background: var(--oc-layer-03); overflow: hidden; }
+.q-bar i { display: block; height: 100%; border-radius: 999px; }
+.q-row { display: flex; align-items: center; gap: 6px; color: var(--oc-muted); font-variant-numeric: tabular-nums; }
+.q-row .sw { width: 6px; height: 6px; border-radius: 2px; flex: none; }
+.q-row .lbl { flex: 1; }
+.q-note { color: var(--oc-faint); font-size: 11px; }
+.q-note.err { color: var(--oc-danger); }
+.acct { display: flex; flex-direction: column; gap: 4px; padding: 8px 0; border-top: .5px solid var(--oc-border); }
+.acct-head { display: flex; align-items: center; gap: 6px; }
+.acct-head .dot { width: 6px; height: 6px; border-radius: 50%; background: var(--oc-faint); }
+.acct-head .dot.on { background: var(--oc-success); }
+.acct-head .name { flex: 1; font-weight: 500; }
+.acct-actions { display: flex; gap: 6px; flex-wrap: wrap; }
+.btn {
+  height: 24px; padding: 0 8px; border: 0; border-radius: var(--radius-md); cursor: pointer; font-size: 12px;
+  background: var(--oc-layer-03); color: var(--oc-text); box-shadow: inset 0 0 0 .5px var(--oc-border);
+}
+.btn:hover { background: var(--oc-layer-04); }
+.btn.primary { background: var(--vscode-button-background); color: var(--vscode-button-foreground); box-shadow: none; }
+.btn.primary:hover { background: var(--vscode-button-hoverBackground); }
+.btn.danger { color: var(--oc-danger); }
+.inline-input { display: flex; gap: 6px; }
+.inline-input input {
+  flex: 1; min-width: 0; height: 24px; border: 0; border-radius: var(--radius-md); padding: 0 8px; font: inherit; font-size: 12px;
+  background: var(--vscode-input-background); color: var(--vscode-input-foreground); box-shadow: inset 0 0 0 .5px var(--oc-border-strong); outline: none;
+}
+.inline-input input:focus { box-shadow: inset 0 0 0 1px var(--oc-focus); }
+.code { font-family: var(--mono); font-size: 13px; letter-spacing: .08em; padding: 2px 6px; border-radius: var(--radius-sm); background: var(--oc-layer-02); }
+.prov-row { display: flex; align-items: center; gap: 8px; min-height: 28px; padding: 2px 4px; border-radius: var(--radius-md); }
+.prov-row:hover { background: var(--oc-hover); }
+.prov-row .name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pop-foot { border-top: .5px solid var(--oc-border); padding: 4px; }
+
+/* ---------- banners (permission / auth) above composer ---------- */
+.banners { display: flex; flex-direction: column; gap: 8px; margin-bottom: 8px; }
+.banners:empty { display: none; margin: 0; }
+.banner {
+  background: var(--oc-layer-01); border-radius: var(--radius-dock); box-shadow: var(--oc-elev-raised);
+  padding: 10px 12px; display: flex; flex-direction: column; gap: 8px; font-size: 12px;
+}
+.banner .b-head { display: flex; align-items: center; gap: 8px; font-weight: 500; font-size: 13px; }
+.banner .b-head .ic { color: var(--oc-warning); display: inline-flex; }
+.banner .b-head .ic svg { width: 16px; height: 16px; }
+.banner pre { margin: 0; font-family: var(--mono); font-size: 12px; white-space: pre-wrap; word-break: break-all; background: var(--oc-layer-02); border-radius: var(--radius-md); padding: 6px 8px; max-height: 120px; overflow: auto; }
+.banner .b-actions { display: flex; justify-content: flex-end; gap: 6px; }
+.sub-link { color: var(--oc-accent); cursor: pointer; font-size: 12px; margin-left: 24px; background: none; border: 0; padding: 0; }
+.sub-link:hover { text-decoration: underline; }
+.pop-item .kind { width: 16px; flex: none; color: var(--oc-faint); display: inline-flex; }
+.pop-item .kind svg { width: 14px; height: 14px; }
+[hidden] { display: none !important; }
