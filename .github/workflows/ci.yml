@@ -137,6 +137,7 @@ jobs:
           OPENCODE_TEST_TIMEOUT: '600000'
           # No live model round-trip in CI: there is no signed-in provider.
           OPENCODE_SKIP_SECTIONS: 'model'
+          OPENCODE_ALLOW_GUI_TESTS: '1'
         run: |
           Xvfb :99 -screen 0 1600x1200x24 -nolisten tcp &
           sleep 2
