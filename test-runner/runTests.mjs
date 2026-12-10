@@ -166,6 +166,12 @@ async function buildExtensionCopy(source, destination, { stripProposals, entry }
     logLevel: 'warning',
   });
   execFileSync('cp', ['-r', join(source, 'dist', 'media'), join(destination, 'dist', 'media')]);
+  // The manifest still points at `media/*` for the view/container icons, so the
+  // staged copy needs them too: a missing icon makes VS Code refuse to render
+  // the container in some builds.
+  if (existsSync(join(source, 'media'))) {
+    execFileSync('cp', ['-r', join(source, 'media'), join(destination, 'media')]);
+  }
   writeFileSync(join(destination, 'package.json'), JSON.stringify(manifest, null, 2));
   return destination;
 }

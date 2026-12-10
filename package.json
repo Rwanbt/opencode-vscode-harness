@@ -17,9 +17,6 @@
     "vscode": "^1.94.0",
     "node": ">=20"
   },
-  "enabledApiProposals": [
-    "chatSessionsProvider"
-  ],
   "categories": [
     "AI",
     "Chat",
@@ -336,7 +333,9 @@
     "check:secrets": "node scripts/check-no-secrets.mjs",
     "check:secrets:history": "node scripts/check-no-secrets.mjs --git",
     "verify:package": "node scripts/verify-package.mjs",
-    "package:verified": "pnpm run package && node scripts/verify-package.mjs"
+    "package:verified": "pnpm run package && node scripts/verify-package.mjs",
+    "package:proposed": "node scripts/package-proposed.mjs",
+    "smoke:install": "node scripts/smoke-install.mjs"
   },
   "devDependencies": {
     "@types/mocha": "^10.0.10",
