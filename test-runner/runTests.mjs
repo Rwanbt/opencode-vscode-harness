@@ -2,29 +2,28 @@
 /**
  * Integration test in the **real installed VS Code**.
  *
- * The checks live in `src/integrationSuite.ts`. Three launches, each through
+ * The checks live in `src/integrationSuite.ts`. Two launches, each through
  * `@vscode/test-electron`'s binary resolution (the Electron executable behind
  * the `code` shell script, i.e. `readlink -f $(which code)`) and each bounded by
  * a hard timeout with a process-group kill, so a wedged GUI can never hang:
  *
- *   A. extension host self-test (`lib/integration-runner.<pid>.js`) against the
- *      repository itself — VS Code 1.150 accepts `--extensionTestsPath` but
- *      never runs it, so the suite is started by `activate()` instead;
+ *   A. extension host self-test: the extension is activated by the host, the
+ *      suite runs inside it (`src/integrationRunner.ts`) and the JSON report is
+ *      read back. `--extensionTestsPath` is *not* usable on 1.150 for this: the
+ *      module is loaded before the extension's priority chain, and activating
+ *      the extension from there cancels the extension host.
  *   B. same, with `--enable-proposed-api rwanbt.opencode-harness` and
- *      `opencode.experimental.agentSessions=true` — exercises the experimental
- *      chat-sessions layer (C) the way `~/.vscode/argv.json` enables it;
- *   C. `--extensionTestsPath` with the mocha adapter, for builds that honour it
- *      (`OPENCODE_FORCE_MOCHA=1` forces it).
+ *      `opencode.experimental.agentSessions=true`: exercises the experimental
+ *      chat-sessions layer the way `~/.vscode/argv.json` enables it.
  *
  * Headless: an existing `DISPLAY` is reused, otherwise `Xvfb` is started on a
  * free display (or `xvfb-run` wraps each launch).
  *
  * Environment: OPENCODE_VSCODE_PATH, OPENCODE_TEST_TIMEOUT (ms),
- * OPENCODE_SKIP_SECTIONS ("model" skips the live prompt round-trip),
- * OPENCODE_FORCE_MOCHA=1.
+ * OPENCODE_SKIP_SECTIONS ("model" skips the live prompt round-trip).
  */
 import { execFileSync, spawn } from 'node:child_process';
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -117,13 +116,15 @@ function createWorkspace() {
 }
 
 /**
- * Copies the extension to `destination` as an extension-development folder.
- * `stripProposals` also drops `enabledApiProposals` + the chatSessions
+ * Builds the extension bundle for the test host.
+ *
+ * `entry` is the module bundled as `dist/extension.js` (`src/extension.ts`).
+ * `stripProposals` drops `enabledApiProposals` + the chatSessions
  * contribution: VS Code refuses to activate an extension that requests a
- * proposal it was not granted, which is exactly what a plain (non-argv.json)
- * launch does — that variant is covered separately with --enable-proposed-api.
+ * proposal it was not granted, which is what a plain launch does; layer C is
+ * covered by a separate run with `--enable-proposed-api`.
  */
-function buildExtensionCopy(source, destination, { stripProposals }) {
+async function buildExtensionCopy(source, destination, { stripProposals, entry }) {
   const manifest = JSON.parse(readFileSync(join(source, 'package.json'), 'utf8'));
   if (stripProposals) {
     delete manifest.enabledApiProposals;
@@ -133,13 +134,27 @@ function buildExtensionCopy(source, destination, { stripProposals }) {
   }
   rmSync(destination, { recursive: true, force: true });
   mkdirSync(destination, { recursive: true });
-  for (const entry of ['dist', 'media', 'lib']) {
-    if (existsSync(join(source, entry))) {
-      execFileSync('cp', ['-r', join(source, entry), join(destination, entry)]);
-    }
-  }
+  const outfile = join(destination, 'dist', 'extension.js');
+  await esbuild.build({
+    entryPoints: [join(source, entry)],
+    bundle: true,
+    format: 'cjs',
+    platform: 'node',
+    target: 'node20',
+    external: ['vscode'],
+    outfile,
+    sourcemap: false,
+    logLevel: 'warning',
+  });
+  execFileSync('cp', ['-r', join(source, 'dist', 'media'), join(destination, 'dist', 'media')]);
   writeFileSync(join(destination, 'package.json'), JSON.stringify(manifest, null, 2));
   return destination;
+}
+
+/** Settings for one launch, written as the workspace's user settings. */
+function writeSettings(userDataDir, settings) {
+  mkdirSync(join(userDataDir, 'User'), { recursive: true });
+  writeFileSync(join(userDataDir, 'User', 'settings.json'), JSON.stringify(settings, null, 2));
 }
 
 /**
@@ -152,8 +167,10 @@ function buildExtensionCopy(source, destination, { stripProposals }) {
  * is killed at the end.
  */
 function launchAndWait({ executable, extensionPath, workspace, userDataDir, extraArgs, env, reportPath }) {
-  const appRoot = resolve(dirname(executable), '..', '..');
-  const cli = join(appRoot, 'out', 'cli.js');
+  // `<install>/code` is the Electron binary and `<bin dir>/../resources/app/out/cli.js`
+  // is the CLI entry the shell launcher runs with ELECTRON_RUN_AS_NODE=1.
+  const installRoot = dirname(executable);
+  const cli = join(installRoot, 'resources', 'app', 'out', 'cli.js');
   const baseArgs = [
     `--extensionDevelopmentPath=${extensionPath}`,
     '--disable-extensions',
@@ -165,16 +182,29 @@ function launchAndWait({ executable, extensionPath, workspace, userDataDir, extr
     `--extensions-dir=${join(userDataDir, 'extensions')}`,
     '--no-sandbox',
     '--disable-gpu',
+    // A window (not a login-shell ping) is required for the extension host.
+    '--new-window',
     ...extraArgs,
     workspace,
   ];
+  // The launcher shape (`ELECTRON_RUN_AS_NODE=1 <electron> <cli.js>`) is used
+  // explicitly and no longer relies on an inherited ELECTRON_RUN_AS_NODE, which
+  // would otherwise leak into every child process (including the OpenCode CLI
+  // we may spawn). Without the CLI entry, Electron is launched directly.
   const usingCli = existsSync(cli);
-  const command = executable;
   const args = usingCli ? [cli, ...baseArgs] : baseArgs;
-  const childEnv = { ...process.env, ...(usingCli ? { ELECTRON_RUN_AS_NODE: '1' } : {}), ...env };
-  log(`launch: ${command} ${args.join(' ')}`);
+  const childEnv = { ...process.env, ...env };
+  if (usingCli) {
+    childEnv.ELECTRON_RUN_AS_NODE = '1';
+  } else {
+    delete childEnv.ELECTRON_RUN_AS_NODE;
+  }
+  log(`launch: ${executable} ${args.join(' ')}`);
   rmSync(reportPath, { force: true });
-  const child = spawn(command, args, { env: childEnv, stdio: ['ignore', 'pipe', 'pipe'], detached: true });
+  // Only a file written *after* this launch counts (the path is unique per run
+  // anyway, but a stale file from an interrupted rerun must not be trusted).
+  const launchedAt = Date.now() - 2000;
+  const child = spawn(executable, args, { env: childEnv, stdio: ['ignore', 'pipe', 'pipe'], detached: true });
   let output = '';
   const forward = (stream, pattern) => {
     let buffer = '';
@@ -205,43 +235,46 @@ function launchAndWait({ executable, extensionPath, workspace, userDataDir, extr
     }
   };
   return new Promise((resolvePromise) => {
+    // The report file is the only signal: VS Code writes it right before it
+    // quits, and the launcher process it started can outlive that by seconds
+    // (or be re-used by a running instance), so nothing waits on exit events.
     const deadline = Date.now() + RUN_TIMEOUT_MS;
-    const timer = setInterval(() => {
-      if (existsSync(reportPath)) {
-        try {
-          const report = JSON.parse(readFileSync(reportPath, 'utf8'));
-          clearInterval(timer);
-          setTimeout(() => {
-            killGroup();
-            resolvePromise({ report, output });
-          }, 300);
-          return;
-        } catch {
-          // the report is still being written
+    let settled = false;
+    const finish = (report) => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      clearInterval(timer);
+      killGroup();
+      resolvePromise({ report, output });
+    };
+    const readReport = () => {
+      try {
+        if (statSync(reportPath).mtimeMs < launchedAt) {
+          return undefined; // written before this launch: stale
         }
+        return JSON.parse(readFileSync(reportPath, 'utf8'));
+      } catch {
+        return undefined;
+      }
+    };
+    const timer = setInterval(() => {
+      const report = readReport();
+      if (report) {
+        finish(report);
+        return;
       }
       if (Date.now() > deadline) {
+        log(`timed out after ${RUN_TIMEOUT_MS}ms waiting for the report; killing the process group`);
+        settled = true;
         clearInterval(timer);
-        log('timed out waiting for the report; killing the process group');
         killGroup();
         resolvePromise({ report: undefined, output });
       }
     }, 400);
-    child.once('exit', (code, signal) => {
-      // The report is written just before the quit command; give it a moment.
-      setTimeout(() => {
-        clearInterval(timer);
-        killGroup();
-        let report;
-        try {
-          report = JSON.parse(readFileSync(reportPath, 'utf8'));
-        } catch {
-          report = undefined;
-        }
-        resolvePromise({ report, output: `${output}\n[exit ${code} signal ${signal}]` });
-      }, 500);
-    });
   });
+
 }
 
 function renderReport(label, report) {
@@ -273,7 +306,13 @@ async function main() {
   const display = prepareDisplay();
   log(`display: ${display.label}`);
 
-  const outdir = mkdtempSync(join(tmpdir(), 'opencode-harness-test-'));
+  log(`per-launch timeout: ${RUN_TIMEOUT_MS}ms`);
+  // Bundles, extension copies and reports live in the repository (gitignored):
+  // VS Code must be able to write the report where this process can read it,
+  // and a sandboxed TMPDIR can differ between the two.
+  const outdir = join(repoRoot, 'test-artifacts', `run-${Date.now()}-${process.pid}`);
+  mkdirSync(outdir, { recursive: true });
+  log(`artifacts: ${outdir}`);
   const workspace = createWorkspace();
   process.env.OPENCODE_SERVER_CWD = process.env.OPENCODE_SERVER_CWD ?? join(tmpdir(), 'opencode-harness-server-cwd');
   mkdirSync(process.env.OPENCODE_SERVER_CWD, { recursive: true });
@@ -294,74 +333,48 @@ async function main() {
   });
 
   const results = [];
-  try {
-    // A. default launch, proposals stripped (a plain install without argv.json).
-    const stripped = buildExtensionCopy(repoRoot, join(outdir, 'extension-plain'), { stripProposals: true });
-    results.push(
-      renderReport(
-        'A. extension host, plain launch',
-        (
-          await launchAndWait({
-            executable,
-            extensionPath: stripped,
-            workspace,
-            userDataDir: mkdtempSync(join(tmpdir(), 'oc-ud-a-')),
-            extraArgs: [],
-            env: { OPENCODE_INTEGRATION_RUNNER: runnerPath, OPENCODE_INTEGRATION_REPORT: join(outdir, 'report-a.json') },
-            reportPath: join(outdir, 'report-a.json'),
-          })
-        ).report,
-      ),
-    );
-
-    // B. proposed API + experimental layer enabled, as argv.json does it.
-    results.push(
-      renderReport(
-        'B. extension host, --enable-proposed-api',
-        (
-          await launchAndWait({
-            executable,
-            extensionPath: repoRoot,
-            workspace,
-            userDataDir: mkdtempSync(join(tmpdir(), 'oc-ud-b-')),
-            extraArgs: [`--enable-proposed-api=${EXTENSION_ID}`, '--opencode.experimental.agentSessions=true'],
-            env: { OPENCODE_INTEGRATION_RUNNER: runnerPath, OPENCODE_INTEGRATION_REPORT: join(outdir, 'report-b.json') },
-            reportPath: join(outdir, 'report-b.json'),
-          })
-        ).report,
-      ),
-    );
-
-    // C. mocha adapter through --extensionTestsPath (only where the launcher runs it).
-    if (process.env.OPENCODE_FORCE_MOCHA === '1') {
-      const mochaFile = join(outdir, 'extension.mocha.js');
-      await esbuild.build({
-        entryPoints: [join(repoRoot, 'test', 'suite', 'extension.test.ts')],
-        bundle: true,
-        format: 'cjs',
-        platform: 'node',
-        target: 'node20',
-        external: ['vscode'],
-        outfile: mochaFile,
-        logLevel: 'warning',
-      });
-      const { runTests } = await import('@vscode/test-electron');
-      const reportPath = join(outdir, 'report-c.json');
-      let failed = 1;
-      try {
-        const exitCode = await runTests({
-          vscodeExecutablePath: executable,
-          extensionDevelopmentPath: buildExtensionCopy(repoRoot, join(outdir, 'extension-mocha'), { stripProposals: true }),
-          extensionTestsPath: mochaFile,
-          launchArgs: [`--user-data-dir=${mkdtempSync(join(tmpdir(), 'oc-ud-c-'))}`, '--disable-workspace-trust', '--disable-extensions', '--no-sandbox', '--disable-gpu', workspace],
-          extensionTestsEnv: { ...process.env, OPENCODE_INTEGRATION_REPORT: reportPath },
-        });
-        failed = exitCode;
-      } catch (error) {
-        log(`C. mocha runner failed: ${error instanceof Error ? error.message : String(error)}`);
+  const run = async (label, options) => {
+    const { report, output } = await launchAndWait(options);
+    if (!report) {
+      log(`${label}: no report produced; last output:`);
+      for (const line of output.split('\n').slice(-25)) {
+        console.log(`    ${line}`);
       }
-      results.push(renderReport('C. --extensionTestsPath (mocha)', existsSync(reportPath) ? JSON.parse(readFileSync(reportPath, 'utf8')) : failed === 0 ? { passed: 1, failed: 0, skipped: 0, tests: [] } : undefined));
     }
+    results.push(renderReport(label, report));
+    return { report, output };
+  };
+
+  try {
+    // A. extension host self-test: activation starts the suite (see
+    // src/integrationRunner.ts) and VS Code quits when the report is written.
+    // The copy strips `enabledApiProposals`: this build does not honour
+    // --enable-proposed-api outside argv.json and refuses to activate an
+    // extension that declared a proposal it was not granted.
+    const extensionPath = await buildExtensionCopy(repoRoot, join(outdir, 'extension-host'), { stripProposals: true, entry: 'src/extension.ts' });
+    const hostArgs = { executable, extensionPath, workspace, extraArgs: [] };
+    const udA = mkdtempSync(join(outdir, 'userdata-a-'));
+    writeSettings(udA, { 'security.workspace.trust.enabled': false });
+    await run('A. extension host self-test', {
+      ...hostArgs,
+      userDataDir: udA,
+      env: { OPENCODE_INTEGRATION_RUNNER: runnerPath, OPENCODE_INTEGRATION_REPORT: join(outdir, 'report-a.json') },
+      reportPath: join(outdir, 'report-a.json'),
+    });
+    // B. same, with the proposed API granted and the experimental setting on:
+    // the chat-sessions layer (C) registers, exactly as argv.json allows it.
+    await run('B. --enable-proposed-api + agentSessions', {
+      ...hostArgs,
+      extensionPath: repoRoot,
+      userDataDir: (() => {
+        const dir = mkdtempSync(join(outdir, 'userdata-b-'));
+        writeSettings(dir, { 'security.workspace.trust.enabled': false, 'opencode.experimental.agentSessions': true });
+        return dir;
+      })(),
+      extraArgs: [`--enable-proposed-api=${EXTENSION_ID}`],
+      env: { OPENCODE_INTEGRATION_RUNNER: runnerPath, OPENCODE_INTEGRATION_REPORT: join(outdir, 'report-b.json') },
+      reportPath: join(outdir, 'report-b.json'),
+    });
   } finally {
     display.dispose();
     rmSync(runnerPath, { force: true });

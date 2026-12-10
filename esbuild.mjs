@@ -17,9 +17,12 @@ async function copyMedia() {
   }
 }
 
+/** Entry point of the extension bundle. */
+const extensionEntry = 'src/extension.ts';
+
 /** @type {import('esbuild').BuildOptions} */
 const extensionConfig = {
-  entryPoints: ['src/extension.ts'],
+  entryPoints: [extensionEntry],
   bundle: true,
   format: 'cjs',
   platform: 'node',

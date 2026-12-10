@@ -11,3 +11,5 @@ coverage/
 .env
 *.tsbuildinfo
 lib/
+
+test-artifacts/

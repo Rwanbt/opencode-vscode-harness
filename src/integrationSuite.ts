@@ -44,6 +44,8 @@ export interface SuiteReport {
 
 export interface SuiteHooks {
   log: (line: string) => void;
+  /** Lines VS Code (or the extension) printed to the console so far. */
+  output?: () => string[];
 }
 
 interface ExtensionStatus {
@@ -178,11 +180,28 @@ export async function runSuite(extensionId = EXTENSION_ID, hooks: SuiteHooks = {
     if (typeof vscode.chat?.createChatParticipant !== 'function') {
       throw new Error('vscode.chat.createChatParticipant is unavailable in this host');
     }
-    // A second registration of the same id must succeed, which proves the
-    // first one (done by activate) owns the id and was accepted.
-    const probe = vscode.chat.createChatParticipant('opencode.agent.selftest', () => undefined);
-    probe.dispose();
-    logs.push(`participant=${participant.id} name=@${participant.name} commands=${(participant.commands ?? []).map((command: { name: string }) => `/${command.name}`).join(',')}`);
+    // Participant registration is deferred to the renderer, so a failure only
+    // shows up in the console logs. Observe them while forcing every path that
+    // can fail: the declared id must register cleanly and an undeclared id must
+    // be refused by the host.
+    const baseline = (hooks.output?.() ?? []).length;
+    const declared = vscode.chat.createChatParticipant(participant.id, () => undefined);
+    declared.dispose();
+    try {
+      vscode.chat.createChatParticipant('opencode.undeclared.selftest', () => undefined).dispose();
+    } catch {
+      // documented: post-1.91 hosts throw synchronously for undeclared ids
+    }
+    await new Promise((resolve) => setTimeout(resolve, 1500));
+    const consoleErrors = (hooks.output?.() ?? []).slice(baseline);
+    const rejected = (id: string) => consoleErrors.some((line) => line.includes('must be declared in package.json') && line.includes(id));
+    const alreadyRegistered = consoleErrors.some((line) => line.includes('Agent already has implementation') && line.includes(participant.id));
+    if (rejected(participant.id) || alreadyRegistered) {
+      throw new Error(`the host rejected the registered participant ${participant.id}: ${consoleErrors.filter((line) => line.includes(participant.id)).join(' ')}`);
+    }
+    logs.push(
+      `participant=${participant.id} name=@${participant.name} registeredWithoutError=true undeclaredIdRefused=${rejected('opencode.undeclared.selftest')} commands=${(participant.commands ?? []).map((command: { name: string }) => `/${command.name}`).join(',')}`,
+    );
   });
 
   await check('experimental chatSessions layer reports its state', async (logs) => {

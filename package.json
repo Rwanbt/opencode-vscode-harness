@@ -16,6 +16,9 @@
   "engines": {
     "vscode": "^1.94.0"
   },
+  "enabledApiProposals": [
+    "chatSessionsProvider"
+  ],
   "categories": [
     "AI",
     "Chat",
@@ -281,7 +284,6 @@
     }
   },
   "scripts": {
-    "vscode:prepublish": "pnpm run build:prod",
     "build": "node esbuild.mjs",
     "build:prod": "node esbuild.mjs --production",
     "watch": "node esbuild.mjs --watch",
@@ -291,8 +293,10 @@
     "pretest": "pnpm run build && pnpm run test:unit",
     "test:integration": "node ./test-runner/runTests.mjs",
     "test": "pnpm run pretest && pnpm run test:integration",
-    "package": "vsce package --no-dependencies --allow-missing-repository",
-    "clean": "rm -rf dist out dist-test *.vsix"
+    "package": "node esbuild.mjs --production && vsce package --no-dependencies --allow-missing-repository",
+    "clean": "rm -rf dist out dist-test *.vsix",
+    "test:e2e": "node scripts/e2e-live.mjs",
+    "test:e2e:json": "node scripts/e2e-live.mjs --json"
   },
   "devDependencies": {
     "@types/mocha": "^10.0.10",
