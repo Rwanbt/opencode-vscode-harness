@@ -215,6 +215,85 @@ export function opencodeGoCard(info: UsageLimitsInfo | null | undefined, readAt:
   };
 }
 
+/**
+ * ADDED (parity §9.23): `GET …/context/usage` → the `context-usage` payload.
+ * The documented `SessionContextUsage.Info` (`window`) is read as-is when
+ * present; the richer build on this machine reports `estimatedTotal` plus a
+ * `prompt` breakdown (`system`, `tools`, `skills`, … with per-row `tokens`),
+ * which is flattened into `buckets` (biggest first, ≤ 12 rows).
+ */
+export function contextUsageOf(sessionID: string, data: Record<string, unknown> | undefined): {
+  type: 'context-usage';
+  sessionID: string;
+  usage: {
+    window: { measured: number; limit: number; compactionTrigger?: number; reserve?: number; lastOutput?: number; lastReasoning?: number; model?: string };
+    buckets: Array<{ label: string; tokens: number }>;
+    estimatedTotal?: number;
+    cache?: { input?: number; cacheRead?: number; cacheWrite?: number };
+    compacted?: boolean;
+    compactionCount?: number;
+  };
+} {
+  const raw = data ?? {};
+  const window = raw.window && typeof raw.window === 'object' ? (raw.window as Record<string, unknown>) : {};
+  const num = (value: unknown): number | undefined => (typeof value === 'number' && Number.isFinite(value) ? value : undefined);
+  const buckets: Array<{ label: string; tokens: number }> = [];
+  const collect = (value: unknown, prefix: string): void => {
+    if (Array.isArray(value)) {
+      for (const entry of value) collect(entry, prefix);
+      return;
+    }
+    if (!value || typeof value !== 'object') return;
+    const record = value as Record<string, unknown>;
+    const tokens = num(record.tokens) ?? num(record.estimated);
+    const label = typeof record.label === 'string' ? record.label : typeof record.name === 'string' ? record.name : undefined;
+    if (tokens !== undefined && label !== undefined) {
+      buckets.push({ label: prefix === '' ? label : `${prefix} · ${label}`, tokens });
+      return;
+    }
+    for (const [key, entry] of Object.entries(record)) {
+      if (key === 'window' || key === 'cache') continue;
+      collect(entry, label === undefined && prefix === '' ? '' : prefix);
+    }
+  };
+  const prompt = raw.prompt && typeof raw.prompt === 'object' ? (raw.prompt as Record<string, unknown>) : undefined;
+  for (const key of ['system', 'tools', 'skills', 'messages', 'other'] as const) {
+    if (prompt && key in prompt) collect(prompt[key], key === 'system' ? 'system' : key === 'tools' ? 'tools' : key);
+  }
+  const merged = new Map<string, number>();
+  for (const bucket of buckets) {
+    merged.set(bucket.label, (merged.get(bucket.label) ?? 0) + bucket.tokens);
+  }
+  const list = [...merged.entries()].map(([label, tokens]) => ({ label, tokens })).sort((left, right) => right.tokens - left.tokens);
+  const cacheRaw = raw.cache && typeof raw.cache === 'object' ? (raw.cache as Record<string, unknown>) : undefined;
+  const cacheLast = cacheRaw?.last && typeof cacheRaw.last === 'object' ? (cacheRaw.last as Record<string, unknown>) : undefined;
+  const usage = {
+    window: {
+      measured: num(window.measured) ?? num(raw.estimatedTotal) ?? 0,
+      limit: num(window.limit) ?? 0,
+      ...(num(window.compactionTrigger) === undefined ? {} : { compactionTrigger: num(window.compactionTrigger) }),
+      ...(num(window.reserve) === undefined ? {} : { reserve: num(window.reserve) }),
+      ...(num(window.lastOutput) === undefined ? {} : { lastOutput: num(window.lastOutput) }),
+      ...(num(window.lastReasoning) === undefined ? {} : { lastReasoning: num(window.lastReasoning) }),
+      ...(typeof window.model === 'string' ? { model: window.model } : {}),
+    },
+    buckets: list.slice(0, 12),
+    ...(num(raw.estimatedTotal) === undefined ? {} : { estimatedTotal: num(raw.estimatedTotal) }),
+    ...(cacheLast === undefined
+      ? {}
+      : {
+          cache: {
+            ...(num(cacheLast.input) === undefined ? {} : { input: num(cacheLast.input) }),
+            ...(num(cacheLast.cacheRead) === undefined ? {} : { cacheRead: num(cacheLast.cacheRead) }),
+            ...(num(cacheLast.cacheWrite) === undefined ? {} : { cacheWrite: num(cacheLast.cacheWrite) }),
+          },
+        }),
+    ...(raw.compacted === true ? { compacted: true } : {}),
+    ...(num(raw.compactionCount) === undefined ? {} : { compactionCount: num(raw.compactionCount) }),
+  };
+  return { type: 'context-usage', sessionID, usage };
+}
+
 // ---------------------------------------------------------------------------
 // Diff (§6.9, §9.16)
 // ---------------------------------------------------------------------------

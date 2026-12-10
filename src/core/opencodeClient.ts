@@ -102,7 +102,7 @@ export class OpenCodeClient {
   }
 
   async request<T>(
-    method: 'GET' | 'POST' | 'PATCH' | 'DELETE',
+    method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE',
     path: string,
     options: { body?: unknown; directory?: string | null; signal?: AbortSignal; accept?: string; query?: Record<string, string | undefined> } = {},
   ): Promise<T> {

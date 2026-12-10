@@ -12,6 +12,11 @@ import { OpenCodeClient } from './core/opencodeClient';
 import { ProviderAuthEvent, ProvidersService } from './core/providers';
 import { ServerManager } from './core/serverManager';
 import { readCatalog } from './core/viewHost';
+import { DiffDocumentProvider } from './core/diffHost';
+import { emptyModelState, parseModelState, type ModelState } from './core/modelPrefs';
+import { commandRows } from './core/commands';
+import { customProvidersOf } from './core/customProviders';
+import type { SessionMessage } from './core/types';
 import { maybeStartIntegrationRunner } from './integrationRunner';
 import { IntegrationInfo, PromptFileAttachment, ProviderInfo } from './core/types';
 
@@ -235,6 +240,9 @@ async function runConnectFlow(client: OpenCodeClient, providerID: string, integr
   }
 }
 
+/** `globalState` key of the persisted `ModelState` (parity §9.6). */
+export const MODEL_STATE_KEY = 'opencode.modelState';
+
 export async function activate(context: vscode.ExtensionContext): Promise<void> {
   log = vscode.window.createOutputChannel('OpenCode');
   const channel = log;
@@ -270,10 +278,29 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     onAuth: (event: ProviderAuthEvent) => view?.showAuthEvent(event),
   });
 
+  // ADDED (parity §9.6): the desktop's `ModelState` (favorites, recent,
+  // visibility, variants) lives in `globalState`, like `opencode.global.dat:model`.
+  const modelState: ModelState = parseModelState(context.globalState.get(MODEL_STATE_KEY)) ?? emptyModelState();
+  // ADDED (parity §9.16): the virtual documents behind `open-diff`.
+  const diffs = new DiffDocumentProvider();
+  context.subscriptions.push(
+    diffs,
+    vscode.workspace.registerTextDocumentContentProvider(DiffDocumentProvider.scheme, diffs),
+  );
+  // ADDED (parity): transcripts of every session this window has read.
+  const transcripts = new Map<string, SessionMessage[]>();
+
   const shared: SharedState = {
     client: getClient,
     directory,
     providers,
+    modelState,
+    saveModelState: async (state) => {
+      Object.assign(modelState, state);
+      await context.globalState.update(MODEL_STATE_KEY, state);
+    },
+    diffs,
+    transcripts,
     serverSummary: () => ({
       origin: manager?.current?.origin,
       baseUrl: manager?.current?.baseUrl,
@@ -296,8 +323,13 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
         void getClient().catch(() => undefined);
         return lastClient as never;
       },
+      // ADDED (parity §9.1): the Go card and the Console budgets come from the
+      // server endpoint when it has them; §9.2 supplies the key otherwise.
+      usageLimitsApi: () => chatView.usageLimitsProvider(),
+      goKeyApi: async () => (await getClient()).opencodeGoKey().catch(() => undefined),
     });
     chatView.extraHandler = (message) => quota.handle(message as never);
+    chatView.onUsageLimitsChanged = () => quota.refresh();
     context.subscriptions.push({ dispose: () => quota.dispose() });
   }
   context.subscriptions.push(
@@ -458,6 +490,43 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       }
       await vscode.workspace.getConfiguration('opencode').update('agent', picked, vscode.ConfigurationTarget.Global);
       void vscode.window.showInformationMessage(`OpenCode: agent set to ${picked}.`);
+    }),
+    // ADDED (parity): the client-command list the composer mixes with the
+    // server's (`kind: 'server' | 'client'`, §9.13).
+    vscode.commands.registerCommand('opencode._test.parity', async () => {
+      const client = await getClient();
+      const [commands, credentials, mcp, config, usageLimits, models] = await Promise.all([
+        client.listCommands().catch(() => []),
+        client.listCredentials().catch(() => []),
+        client.listMcp().catch(() => []),
+        client.listConfig().catch(() => []),
+        client.usageLimits().catch(() => null),
+        client.listModels().catch(() => []),
+      ]);
+      const goKey = await client.opencodeGoKey().catch(() => undefined);
+      return {
+        commands: commandRows(commands).map((row) => ({ name: row.name, kind: row.kind, action: row.action })),
+        credentials,
+        // Whether a Go key is reachable, never the key itself.
+        hasGoKey: goKey !== undefined && goKey !== '',
+        mcp,
+        customProviders: customProvidersOf(config),
+        configDocuments: config.filter((entry) => entry.type === 'document').map((entry) => ({ path: (entry as { path?: string }).path })),
+        usageLimits,
+        models: models.length,
+        modelsWithVariants: models.filter((model) => (model.variants ?? []).length > 0).length,
+        sampleVariants: models
+          .filter((model) => (model.variants ?? []).length > 0)
+          .slice(0, 3)
+          .map((model) => ({ key: `${model.providerID}/${model.id}`, variants: (model.variants ?? []).map((variant) => variant.id) })),
+        modelState: shared.modelState,
+      };
+    }),
+    // ADDED (parity): the quota snapshot the webview receives (values redacted
+    // upstream; the collector never logs a key).
+    vscode.commands.registerCommand('opencode._test.quota', async () => {
+      const chatView = view;
+      return chatView ? chatView.lastQuota : undefined;
     }),
     // Exposed for the integration test suite; not documented user surface.
     vscode.commands.registerCommand('opencode._test.status', async () => ({

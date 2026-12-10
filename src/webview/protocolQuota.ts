@@ -65,10 +65,36 @@ export interface QuotaProvider {
   kind?: QuotaKind;
 }
 
+/**
+ * ADDED (parity §8.1): one OpenCode Console budget of the signed-in workspace,
+ * as `GET /api/experimental/usage/limits` → `data.budgets[]` reports it.
+ * Money only: no token, no account id.
+ */
+export interface ConsoleBudget {
+  id: string;
+  limit: number;
+  spent: number;
+  scope: 'each' | 'combined';
+  per: 'set' | 'model';
+  coverage: 'all' | 'models';
+  models: Array<{ providerID: string; modelID: string; name: string; spent?: number }>;
+  vendors: string[];
+  inputPriceAtLeast?: number;
+  picked: boolean;
+  shared: boolean;
+  /** Epoch ms. */
+  resetsAt?: number;
+}
+
 /** Host → webview: the quota snapshot. */
 export interface QuotaMessage {
   type: 'quota';
   providers: QuotaProvider[];
+  /**
+   * ADDED (parity §8.1): Console budgets of the OpenCode workspace, when the
+   * location is signed in. Rendered under the `opencode-go` card.
+   */
+  consoleBudgets?: ConsoleBudget[];
   /** Quota card serving the model of the active conversation, when known. */
   activeProviderID?: string;
   /** `max(usedPct)` of that card, rounded — the value the ring shows. */

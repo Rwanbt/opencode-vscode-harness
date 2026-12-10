@@ -153,7 +153,7 @@ export type HostToWebview =
       type: 'catalog';
       models: ModelOption[];
       agents: AgentOption[];
-      currentModel?: { providerID: string; modelID: string };
+      currentModel?: { providerID: string; modelID: string; /** ADDED (parity §9.4): the selected variant. */ variant?: string };
       currentAgent?: string;
       server?: { origin?: string; baseUrl?: string; version?: string };
       /**
@@ -169,6 +169,12 @@ export type HostToWebview =
         /** Short state line: credential label, env var, or why it needs auth. */
         detail?: string;
         modelCount: number;
+        /**
+         * ADDED (parity §9 / providers panel): `claude`/`codex` when this
+         * provider row is served by a subscription the `accounts` message also
+         * lists, so the UI can merge both cards into one row.
+         */
+        subscription?: 'claude' | 'codex';
       }>;
     }
   | { type: 'context-pending'; files: PromptFileAttachment[] }
@@ -183,8 +189,12 @@ export type HostToWebview =
    * built-ins (`init`, `review`, …) plus custom commands from the user config.
    * Sent after `ready`, after a server reconnect, and when the server reports
    * `command.updated`.
+   * EXTENDED (parity §9.13): `kind` is `'server'` for a `GET /api/command`
+   * entry (goes to `POST …/command`) and `'client'` for a command the client
+   * owns; `action` names what the UI (or the host) does with it, and
+   * `takesArgs` flags commands that expect arguments (`/rename <title>`).
    */
-  | { type: 'commands'; commands: Array<{ name: string; description?: string }> }
+  | { type: 'commands'; commands: Array<{ name: string; description?: string; kind?: 'server' | 'client'; action?: string; takesArgs?: boolean }> }
   /**
    * ADDED: one entry per provider in the server's integration catalog, with
    * the ways it can be connected. `connected` counts stored credentials/env
@@ -261,6 +271,14 @@ export type HostToWebview =
    * `catalog` message keeps its original shape for older clients.
    */
   | { type: 'models'; models: ModelOptionDTO[] }
+  /**
+   * ADDED (parity §9.13): a slash command the *client* owns was typed
+   * (`/model`, `/usage`, `/connect`…). The host performs every command that
+   * needs the server itself; this is only for actions that open a UI surface,
+   * so the webview stays the owner of its dialogs. `action` is a
+   * `core/commands.ts` `ClientAction`.
+   */
+  | { type: 'client-command'; name: string; args: string; action: string }
   /**
    * ADDED (parity §9.4): persisted picker preferences (`ModelState` in
    * `globalState`): favorites (newest first), recent (≤ 5, newest first),
@@ -381,6 +399,18 @@ export type WebviewToHost =
         mention?: { start: number; end: number };
       }>;
       command?: { name: string; args: string };
+      /**
+       * ADDED (parity §9.14): `'shell'` sends the text to
+       * `POST /api/session/:id/shell` instead of the model. The webview sets it
+       * in shell mode (`!` prefix, `⌘!`); a literal `!cmd` is understood too.
+       */
+      mode?: 'prompt' | 'shell';
+      /**
+       * ADDED (parity §9.18): pasted / dropped files as `data:` URLs. The host
+       * inlines native media (png/jpeg/gif/webp/pdf, ≤ 20 MB) that the current
+       * model accepts and uploads everything else to `<tmp>/uploads/…`.
+       */
+      attachments?: Array<{ name: string; mime: string; dataUrl: string }>;
     }
   /** ADDED: ask the host for the slash-command list (answer: `commands`). */
   | { type: 'list-commands' }

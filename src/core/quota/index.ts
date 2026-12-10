@@ -34,6 +34,7 @@ import { claudeCredentialsPaths, codexAuthPath, dshCredentialsPath, opencodeAuth
 import { AccountManager, type AccountManagerOptions } from '../accounts/manager';
 import { fileAuthWriter, serverCredentialWriter, type CredentialWriter } from '../accounts/opencodeAuth';
 import { isQuotaWebviewMessage, quotaKindOfModel, type QuotaKind } from '../../webview/protocolQuota';
+import type { UsageLimitsInfo } from '../types';
 
 export interface QuotaFeature {
   /** Handles one webview message; `true` when this feature consumed it. */
@@ -54,6 +55,17 @@ export interface QuotaFeatureOptions {
   autoPoll?: boolean;
   /** OpenCode credential API, when a server is connected. */
   credentialApi?: () => { request: (...args: any[]) => Promise<any> } | undefined;
+  /**
+   * ADDED (parity §9.1): `GET /api/experimental/usage/limits` of the location
+   * (the OpenCode Go windows, `limited`/`resetsAt`, and the Console budgets).
+   * Preferred over the key-based gateway reading whenever it has `go` data.
+   */
+  usageLimitsApi?: () => Promise<UsageLimitsInfo | null | undefined>;
+  /**
+   * ADDED (parity §9.2): the OpenCode Go key from the server credential store
+   * (`GET /api/credential` → active `opencode` key). Never logged.
+   */
+  goKeyApi?: () => Promise<string | undefined>;
   /** Environment override (`process.env` by default). */
   environment?: NodeJS.ProcessEnv;
   /** Override where the credential stores live (tests use an in-memory tree). */
@@ -105,6 +117,8 @@ export function createQuotaFeature(
   };
 
   const quotaContext: QuotaContext = {
+    usageLimits: options.usageLimitsApi,
+    opencodeGoKey: options.goKeyApi,
     now,
     fs,
     fetchImpl: options.fetchImpl,

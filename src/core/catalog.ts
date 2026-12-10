@@ -337,6 +337,18 @@ export function connectionSummary(integration: IntegrationInfo | undefined): { c
 }
 
 /**
+ * ADDED (parity): the subscription an Anthropic/OpenAI provider row is served
+ * by, so the UI can merge the Claude / Codex account cards (`accounts`
+ * message) into the providers panel. `undefined` for every other provider.
+ */
+export function subscriptionOf(providerID: string): 'claude' | 'codex' | undefined {
+  const id = providerID.toLowerCase();
+  if (id === 'anthropic' || id === 'claude' || id === 'claude-agent') return 'claude';
+  if (id === 'openai' || id === 'chatgpt' || id === 'codex') return 'codex';
+  return undefined;
+}
+
+/**
  * Rows of the model picker's "providers" section: the server's provider
  * definitions (so a provider that needs a key can be reached from the picker)
  * plus any provider that only shows up through its models (plugin providers
@@ -346,14 +358,14 @@ export function providerRowsOf(
   models: ReadonlyArray<{ providerID: string }>,
   providers: readonly ProviderInfo[],
   integrations: readonly IntegrationInfo[],
-): Array<{ id: string; name: string; integrationID?: string; connected: boolean; detail?: string; modelCount: number }> {
+): Array<{ id: string; name: string; integrationID?: string; connected: boolean; detail?: string; modelCount: number; subscription?: 'claude' | 'codex' }> {
   const counts = new Map<string, number>();
   for (const model of models) {
     counts.set(model.providerID, (counts.get(model.providerID) ?? 0) + 1);
   }
   const byIntegration = new Map(integrations.map((integration) => [integration.id, integration]));
   const seen = new Set<string>();
-  const rows: Array<{ id: string; name: string; integrationID?: string; connected: boolean; detail?: string; modelCount: number }> = [];
+  const rows: Array<{ id: string; name: string; integrationID?: string; connected: boolean; detail?: string; modelCount: number; subscription?: 'claude' | 'codex' }> = [];
   for (const provider of providers) {
     if (seen.has(provider.id)) {
       continue;
@@ -361,21 +373,27 @@ export function providerRowsOf(
     seen.add(provider.id);
     const integration = provider.integrationID ? byIntegration.get(provider.integrationID) : undefined;
     const summary = connectionSummary(integration);
-    rows.push({
+    const row: { id: string; name: string; integrationID?: string; connected: boolean; detail?: string; modelCount: number; subscription?: 'claude' | 'codex' } = {
       id: provider.id,
       name: provider.name,
       integrationID: provider.integrationID,
       connected: integration ? summary.connected : isProviderUsable(provider),
       detail: summary.detail || undefined,
       modelCount: counts.get(provider.id) ?? 0,
-    });
+    };
+    const subscription = subscriptionOf(provider.id);
+    if (subscription) row.subscription = subscription;
+    rows.push(row);
   }
   for (const model of models) {
     if (seen.has(model.providerID)) {
       continue;
     }
     seen.add(model.providerID);
-    rows.push({ id: model.providerID, name: model.providerID, connected: true, modelCount: counts.get(model.providerID) ?? 0 });
+    const row: { id: string; name: string; connected: boolean; modelCount: number; subscription?: 'claude' | 'codex' } = { id: model.providerID, name: model.providerID, connected: true, modelCount: counts.get(model.providerID) ?? 0 };
+    const subscription = subscriptionOf(model.providerID);
+    if (subscription) row.subscription = subscription;
+    rows.push(row);
   }
   return rows.sort((left, right) => right.modelCount - left.modelCount || left.name.localeCompare(right.name));
 }

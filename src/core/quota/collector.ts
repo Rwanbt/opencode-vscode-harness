@@ -20,7 +20,8 @@
 import type { QuotaKind, QuotaMessage, QuotaProvider, QuotaWindow } from '../../webview/protocolQuota';
 import { meterPercentOf, pickQuotaProvider, quotaKindOfModel } from '../../webview/protocolQuota';
 import { worstPercent } from './format';
-import { ADAPTERS, MissingCredential, providerShell, type AdapterContext, type AdapterResult } from './adapters';
+import { ADAPTERS, MissingCredential, opencodeGoQuota, providerShell, type AdapterContext, type AdapterResult } from './adapters';
+import type { QuotaMapping } from './map';
 import {
   ANTHROPIC_AUTH,
   AUTH_SPECS,
@@ -46,6 +47,8 @@ import {
   type OpenCodeAuthStore,
 } from './credentials';
 import type { FileSystemLike } from './files';
+import type { UsageLimitsInfo } from '../types';
+import { opencodeGoCard } from '../modelCatalog';
 import { anthropicQuota, codexQuota } from './adapters';
 import { ensureClaudeAccess, freshestCodexGrant } from './tokens';
 
@@ -87,6 +90,18 @@ export interface QuotaContext extends AuthExtras {
    * burn the refresh token.
    */
   onGrantRotated?: (kind: 'anthropic', oauth: { accessToken: string; refreshToken?: string; expiresAt?: number }) => Promise<void> | void;
+  /**
+   * ADDED (parity §9.1, §9.2): `GET /api/experimental/usage/limits` of the
+   * location. When it answers `go`, that card replaces the key-based OpenCode
+   * Go reading: it is the only source of `limited` / `resetsAt` / budgets.
+   */
+  usageLimits?: () => Promise<UsageLimitsInfo | null | undefined>;
+  /**
+   * ADDED (parity §9.2): the OpenCode Go key from the server credential store
+   * (`GET /api/credential`, active `opencode` key). It outranks SecretStorage
+   * and the environment, and it is never logged.
+   */
+  opencodeGoKey?: () => Promise<string | undefined>;
 }
 
 // ---------------------------------------------------------------------------
@@ -414,6 +429,11 @@ export class QuotaCollector {
       activeProviderID: activeProvider?.id,
       generatedAt: new Date(sources.now).toISOString(),
     };
+    // ADDED (parity §8.1): the Console budgets ride on the quota snapshot.
+    const budgets = this.consoleBudgets ?? [];
+    if (budgets.length > 0) {
+      message.consoleBudgets = budgets;
+    }
     const meter = meterPercentOf(activeProvider);
     if (meter !== undefined) message.meterPct = meter;
     this.last = message;
@@ -532,6 +552,9 @@ export class QuotaCollector {
       if (result.status === 'ok') result.mapping.plan = result.mapping.plan ?? credential.plan;
       return result;
     }
+    if (kind === 'opencode-go') {
+      return this.measureOpencodeGo(sources, ctx);
+    }
     const spec = AUTH_SPECS[kind as Exclude<QuotaKind, 'anthropic' | 'openai-codex'>];
     const resolved = resolveKey(spec, sources, this.context.env);
     const adapter = ADAPTERS[kind];
@@ -539,7 +562,104 @@ export class QuotaCollector {
     if (!resolved) throw new MissingCredential();
     return adapter(resolved.key, ctx);
   }
+
+  /**
+   * ADDED (parity §8.2): OpenCode Go, in the documented order.
+   *
+   * 1. `GET /api/experimental/usage/limits` → `data.go` (rolling / weekly /
+   *    monthly with `limited` + `resetsAt`, plus the Console budgets). This is
+   *    what the desktop's Go meter shows and the only source of "limited".
+   * 2. Otherwise the gateway key from `GET /api/credential` (the active
+   *    `opencode` key credential, §9.2), then SecretStorage, then the
+   *    environment, against `https://opencode.ai/inference/go/v1/usage`.
+   *
+   * The Console budgets of (1) are kept on the card (`budgets`) so the
+   * `quota` message carries them with the Go windows.
+   */
+  private async measureOpencodeGo(sources: CredentialSources, ctx: AdapterContext): Promise<AdapterResult | undefined> {
+    const fromServer = await this.limitsCard(sources.now);
+    if (fromServer) {
+      return { status: 'ok', mapping: fromServer };
+    }
+    const spec = AUTH_SPECS['opencode-go'];
+    let key: string | undefined;
+    const stored = sources.secrets[spec.secretKey];
+    if (typeof stored === 'string' && stored !== '') {
+      key = stored;
+    } else {
+      key = await this.serverGoKey();
+      if (key === undefined) {
+        for (const name of spec.envNames) {
+          const value = this.context.env[name];
+          if (typeof value === 'string' && value !== '') {
+            key = value;
+            break;
+          }
+        }
+      }
+    }
+    if (key === undefined) {
+      // No Console session and no key: the card is not published at all.
+      throw new MissingCredential();
+    }
+    return opencodeGoQuota(key, ctx);
+  }
+
+  /** The Go card built from `usage/limits`, or `undefined` when it has no `go` windows. */
+  private async limitsCard(now: number): Promise<QuotaMapping | undefined> {
+    if (!this.context.usageLimits) return undefined;
+    let info: UsageLimitsInfo | null | undefined;
+    try {
+      info = await this.context.usageLimits();
+    } catch {
+      return undefined;
+    }
+    const card = opencodeGoCard(info, now);
+    if (!card) return undefined;
+    if (card.windows.length > 0) {
+      this.consoleBudgets = card.budgets ?? [];
+    }
+    // A `go` object without any numeric window still means "signed in, nothing
+    // used yet" only when the server reported at least one meter; otherwise the
+    // key-based reading is the better answer.
+    if (card.windows.length === 0) return undefined;
+    return {
+      windows: card.windows.map((window) => ({
+        label: window.label,
+        key: window.key,
+        usedPct: window.usedPct,
+        resetsAt: window.resetsAt,
+      })),
+      plan: card.plan ?? 'Go',
+    };
+  }
+
+  /** Console budgets of the last `usage/limits` reading (published on the Go card). */
+  consoleBudgets: QuotaMessage['consoleBudgets'] = [];
+
+  /** The Go key from the server credential store, cached for `GO_KEY_TTL_MS`. */
+  private async serverGoKey(): Promise<string | undefined> {
+    if (!this.context.opencodeGoKey) return undefined;
+    const now = this.context.now();
+    if (this.cachedGoKey !== undefined && now - this.cachedGoKeyAt < GO_KEY_TTL_MS) {
+      return this.cachedGoKey.key;
+    }
+    try {
+      const key = await this.context.opencodeGoKey();
+      this.cachedGoKey = key === undefined ? undefined : { key };
+      this.cachedGoKeyAt = now;
+      return key;
+    } catch {
+      return undefined;
+    }
+  }
+
+  private cachedGoKey: { key: string } | undefined;
+  private cachedGoKeyAt = 0;
 }
+
+/** How long a key read from `GET /api/credential` is reused (no secret is stored). */
+export const GO_KEY_TTL_MS = 5 * 60 * 1000;
 
 const DEFAULT_LABELS: Record<QuotaKind, string> = {
   'opencode-go': 'OpenCode Go',
