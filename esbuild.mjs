@@ -53,6 +53,7 @@ const testConfig = {
     'src/core/opencodeClient.test.ts',
     'src/core/eventReducer.test.ts',
     'src/core/markdown.test.ts',
+    'src/core/redact.test.ts',
     'src/core/desktopDiscovery.test.ts',
     'src/core/serverManager.test.ts',
     'src/core/catalog.test.ts',
