@@ -28,7 +28,7 @@ import { homedir } from 'node:os';
 import { execFile } from 'node:child_process';
 import type * as vscode from 'vscode';
 
-import { POLL_INTERVAL_MS, QuotaCollector, type QuotaContext } from './collector';
+import { POLL_INTERVAL_MS, QuotaCollector, type OpenCodeAccount, type QuotaContext } from './collector';
 import { nodeFileSystem, type FileSystemLike } from './files';
 import { claudeCredentialsPaths, codexAuthPath, dshCredentialsPath, opencodeAuthPaths } from './credentials';
 import { AccountManager, type AccountManagerOptions } from '../accounts/manager';
@@ -41,6 +41,12 @@ export interface QuotaFeature {
   handle(message: unknown): boolean;
   /** Poll now (also called by the timer). */
   refresh(): void;
+  /**
+   * ADDED (multi-account): force the next poll to re-read the credential store
+   * (after `credential-activate`, rename or removal), so the active flags and
+   * the per-account cards are current before the snapshot is pushed.
+   */
+  invalidateAccounts(): void;
   dispose(): void;
 }
 
@@ -66,6 +72,14 @@ export interface QuotaFeatureOptions {
    * (`GET /api/credential` → active `opencode` key). Never logged.
    */
   goKeyApi?: () => Promise<string | undefined>;
+  /**
+   * ADDED (multi-account): every OpenCode account of the server credential
+   * store, with its own key, so the `quota` message carries one card per
+   * account (`opencode-go:<credentialID>`, §10).
+   */
+  accountsApi?: () => Promise<OpenCodeAccount[]>;
+  /** ADDED (multi-account): integrations read by `accountsApi` (default `opencode`, `opencode-go`). */
+  accountIntegrations?: string[];
   /** Environment override (`process.env` by default). */
   environment?: NodeJS.ProcessEnv;
   /** Override where the credential stores live (tests use an in-memory tree). */
@@ -119,6 +133,8 @@ export function createQuotaFeature(
   const quotaContext: QuotaContext = {
     usageLimits: options.usageLimitsApi,
     opencodeGoKey: options.goKeyApi,
+    opencodeAccounts: options.accountsApi,
+    accountIntegrations: options.accountIntegrations,
     now,
     fs,
     fetchImpl: options.fetchImpl,
@@ -226,6 +242,13 @@ export function createQuotaFeature(
       }
     },
     refresh() {
+      void refreshNow();
+    },
+    invalidateAccounts() {
+      // A new credential list (switch/rename/remove) makes the cached keys and
+      // the per-account card cache stale: drop both, then publish a fresh
+      // snapshot immediately instead of waiting for the 20 s poll.
+      collector.invalidateAccounts();
       void refreshNow();
     },
     dispose() {

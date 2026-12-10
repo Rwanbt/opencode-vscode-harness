@@ -71,6 +71,8 @@ interface ProviderSnapshot {
 interface HostParity {
   commands: Array<{ name: string; kind: 'server' | 'client'; action?: string }>;
   credentials: Array<{ id: string; integrationID: string; label: string; type: string; active: boolean }>;
+  /** ADDED (multi-account §10): the switcher rows (no keys). */
+  accounts?: Array<{ credentialID: string; integrationID: string; label: string; active: boolean }>;
   hasGoKey: boolean;
   mcp: Array<{ name: string; status: { status: string; error?: string } }>;
   customProviders: Array<{ id: string; name: string; baseURL?: string; models: Array<{ id: string }> }>;
@@ -379,6 +381,27 @@ export async function runSuite(extensionId = EXTENSION_ID, hooks: SuiteHooks = {
       }
       if (!Object.prototype.hasOwnProperty.call(parity, 'hasGoKey')) {
         throw new Error('opencode._test.parity does not report the Go key presence');
+      }
+      // ADDED (multi-account §10): the account rows the quota cards and the
+      // picker chips are built from, and the quota snapshot they produce.
+      const accounts = parity.accounts ?? [];
+      logs.push(`accounts=${accounts.map((account) => `${account.integrationID}:${account.label}${account.active ? '*' : ''}`).join(',') || 'none'}`);
+      if (!accounts.every((account) => !('key' in account) && !('value' in account))) {
+        throw new Error('an account key reached the account list');
+      }
+      if (accounts.length > 0 && accounts.filter((account) => account.active).length !== 1) {
+        throw new Error(`expected exactly one active OpenCode account, saw ${accounts.filter((account) => account.active).length}`);
+      }
+      const quota = await vscode.commands.executeCommand<{ providers: Array<{ id: string; account?: { credentialID: string; active: boolean } }> }>(
+        'opencode._test.quota',
+      );
+      const accountCards = (quota?.providers ?? []).filter((card) => card.account !== undefined);
+      logs.push(`quotaCards=${(quota?.providers ?? []).length} accountCards=${accountCards.map((card) => `${card.id}${card.account?.active ? '*' : ''}`).join(',') || 'none'}`);
+      if (accountCards.some((card) => !card.id.startsWith('opencode-go:') || card.id !== `opencode-go:${card.account?.credentialID}`)) {
+        throw new Error('an account quota card is not addressed as opencode-go:<credentialID>');
+      }
+      if (accounts.length >= 2 && accountCards.length !== accounts.length) {
+        throw new Error(`expected one quota card per account (${accounts.length}), saw ${accountCards.length}`);
       }
     },
     'model',

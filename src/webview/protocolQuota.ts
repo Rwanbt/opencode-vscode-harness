@@ -63,6 +63,23 @@ export interface QuotaProvider {
   readAt?: string | null;
   /** Quota family, when the card was discovered through a catalog provider. */
   kind?: QuotaKind;
+  /**
+   * ADDED (multi-account): the server credential this card measures, when the
+   * account is one of several on the same integration (two OpenCode accounts).
+   * `active` is the key the server itself uses; the host switches it with
+   * `POST /api/credential/:id/activate` (webview sends `credential-activate`).
+   * Only ids and labels: a credential value never reaches the webview.
+   */
+  account?: QuotaAccountRef;
+}
+
+/** One account behind a card (never a secret). */
+export interface QuotaAccountRef {
+  credentialID: string;
+  /** Credential label as stored by the server, never a key. */
+  label: string;
+  /** True for the credential the OpenCode server sends inference requests with. */
+  active: boolean;
 }
 
 /**
@@ -285,6 +302,10 @@ export function pickQuotaProvider(
     const exact = list.find((entry) => entry.id === providerID);
     if (exact) return exact;
     const kind = quotaKindOfModel(providerID, modelID);
+    // ADDED: several accounts of one vendor are several cards; the meter
+    // follows the account the server actually uses.
+    const account = accountCardFor(list, { providerID, modelID });
+    if (account) return account;
     const family = list.find((entry) => entry.kind === kind);
     if (family) return family;
   }
@@ -298,6 +319,130 @@ export function pickQuotaProvider(
 export function hasPercent(provider: QuotaProvider | undefined): boolean {
   if (!provider) return false;
   return (provider.windows ?? []).some((window) => typeof window.usedPct === 'number');
+}
+
+// ---------------------------------------------------------------------------
+// Multi-account (ADDED)
+// ---------------------------------------------------------------------------
+
+/** Integrations whose credential store can hold several accounts. */
+const ACCOUNT_INTEGRATIONS: Readonly<Record<string, QuotaKind>> = {
+  'opencode-go': 'opencode-go',
+  opencode: 'opencode-go',
+};
+
+/**
+ * ADDED: whether an integration id holds OpenCode accounts (`opencode` on the
+ * desktop build, `opencode-go` on the Go-only integration).
+ */
+export function isOpencodeIntegration(integrationID: string | undefined | null): boolean {
+  return typeof integrationID === 'string' && ACCOUNT_INTEGRATIONS[integrationID] !== undefined;
+}
+
+/** ADDED: the prefix of the per-account card ids (`opencode-go:<credentialID>`). */
+export const OPENCODE_ACCOUNT_CARD_PREFIX = 'opencode-go:';
+
+/** ADDED: the card id of one account of `integrationID`. */
+export function opencodeAccountCardID(integrationID: string, credentialID: string): string {
+  return `${OPENCODE_ACCOUNT_CARD_PREFIX}${integrationID === 'opencode' ? '' : `${integrationID}/`}${credentialID}`;
+}
+
+/** ADDED: the credential behind a per-account card id, when it is one. */
+export function accountOfCardID(id: string | undefined | null): { integrationID: string; credentialID: string } | undefined {
+  if (typeof id !== 'string' || !id.startsWith(OPENCODE_ACCOUNT_CARD_PREFIX)) return undefined;
+  const rest = id.slice(OPENCODE_ACCOUNT_CARD_PREFIX.length);
+  const slash = rest.indexOf('/');
+  if (slash === -1) return rest === '' ? undefined : { integrationID: 'opencode', credentialID: rest };
+  const integrationID = rest.slice(0, slash);
+  const credentialID = rest.slice(slash + 1);
+  return credentialID === '' ? undefined : { integrationID, credentialID };
+}
+
+/** ADDED: the shortest unambiguous label suffix for a credential id. */
+export function maskedSuffix(credentialID: string, length = 4): string {
+  const tail = credentialID.replace(/[^A-Za-z0-9]/g, '').slice(-length);
+  return tail === '' ? '••••' : `••••${tail}`;
+}
+
+/**
+ * ADDED: `OpenCode Go · <label>` — or, for an unlabelled/duplicated label, the
+ * masked credential suffix, so two accounts never render the same card title.
+ */
+export function opencodeAccountLabel(credential: { credentialID: string; label?: string | null }, seen: Set<string> = new Set()): string {
+  const base = typeof credential.label === 'string' ? credential.label.trim() : '';
+  const candidate = base === '' ? `OpenCode Go · ${maskedSuffix(credential.credentialID)}` : `OpenCode Go · ${base}`;
+  if (base === '' || !seen.has(candidate)) {
+    seen.add(candidate);
+    return candidate;
+  }
+  const unique = `OpenCode Go · ${base} (${maskedSuffix(credential.credentialID)})`;
+  seen.add(unique);
+  return unique;
+}
+
+/** ADDED: one account row of the model-picker switcher (`credentials` message). */
+export interface AccountOption {
+  credentialID: string;
+  label: string;
+  active: boolean;
+}
+
+/** ADDED: the minimum a credential summary needs to be grouped by account. */
+export interface AccountCredential {
+  id: string;
+  integrationID: string;
+  label: string;
+  active: boolean;
+  type?: string;
+}
+
+/**
+ * ADDED: credentials of every account-bearing integration, keyed by
+ * integration id, active first then label. Only `key`/`env` credentials are
+ * accounts the model picker can switch (an OAuth grant is a sign-in, not an
+ * account selector).
+ */
+export function accountsByIntegration(
+  credentials: ReadonlyArray<AccountCredential> | undefined,
+): Record<string, AccountOption[]> {
+  const groups: Record<string, AccountOption[]> = {};
+  for (const credential of credentials ?? []) {
+    if (!isOpencodeIntegration(credential.integrationID)) continue;
+    if (credential.type !== undefined && credential.type !== 'key' && credential.type !== 'env') continue;
+    if (typeof credential.id !== 'string' || credential.id === '') continue;
+    (groups[credential.integrationID] ??= []).push({
+      credentialID: credential.id,
+      label: typeof credential.label === 'string' && credential.label.trim() !== '' ? credential.label : maskedSuffix(credential.id),
+      active: credential.active === true,
+    });
+  }
+  for (const rows of Object.values(groups)) {
+    rows.sort((a, b) => {
+      if (a.active !== b.active) return a.active ? -1 : 1;
+      return a.label.localeCompare(b.label);
+    });
+  }
+  return groups;
+}
+
+/** ADDED: the active account of one integration, when it has any accounts. */
+export function activeAccountOf(options: AccountOption[] | undefined): AccountOption | undefined {
+  return (options ?? []).find((option) => option.active);
+}
+
+/**
+ * ADDED: the account card the meter follows — the active credential's card for
+ * OpenCode models, `undefined` for every other family (which keeps one card).
+ */
+export function accountCardFor(
+  providers: ReadonlyArray<QuotaProvider> | undefined,
+  active: { providerID?: string; modelID?: string } | undefined,
+): QuotaProvider | undefined {
+  const kind = quotaKindOfModel(active?.providerID, active?.modelID);
+  if (kind !== 'opencode-go') return undefined;
+  const accounts = (providers ?? []).filter((provider) => provider?.account !== undefined && provider.account !== null);
+  if (accounts.length === 0) return undefined;
+  return accounts.find((provider) => provider.account?.active === true) ?? accounts[0];
 }
 
 /** `max(usedPct)` of one card, rounded — the ring value. */

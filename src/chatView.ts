@@ -26,6 +26,8 @@ import { attachmentOf, planAttachment, uploadPathOf, type IncomingAttachment } f
 import { UsageLimitsStore, type UsageLimitsSnapshot } from './core/usageLimits';
 import type { ConfigEntry, FileDiffInfo, McpServerInfo, SessionMessage as AnySessionMessage, UsageLimitsInfo } from './core/types';
 import { customProvidersOf, saveCustomProvider as saveCustomProviderConfig } from './core/customProviders';
+// ADDED (multi-account): the per-integration account rows of `credentials`.
+import { accountsByIntegration } from './webview/protocolQuota';
 import { openDiff, type DiffDocumentProvider } from './core/diffHost';
 
 import { ProviderAuthEvent, providerAuthMessage } from './core/providers';
@@ -122,6 +124,13 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
    * quota collector can rebuild the OpenCode Go card from it.
    */
   public onUsageLimitsChanged: (() => void) | undefined;
+  /**
+   * ADDED (multi-account): called after the credential list changed in a way
+   * that moves accounts (activate / rename / remove, or a server event), so the
+   * quota collector drops its cached keys and pushes a snapshot whose
+   * `account.active` flags and per-account cards are current.
+   */
+  public onAccountsChanged: (() => void) | undefined;
   /** ADDED (parity §9.16): the changed files of the current session, by mode. */
   private readonly diffCache = new Map<string, FileDiffDTO[]>();
   private diffMode: 'turn' | 'working' = 'working';
@@ -566,7 +575,10 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
   private async refreshCredentials(): Promise<CredentialDTO[]> {
     const items = await (await this.client()).listCredentials().catch(() => [] as CredentialDTO[]);
     this.credentials = items;
-    this.post({ type: 'credentials', items });
+    // ADDED (multi-account): the same list grouped per integration, active
+    // first, which is what the model picker's account chips render when an
+    // integration holds more than one credential.
+    this.post({ type: 'credentials', items, accounts: accountsByIntegration(items) });
     void this.refreshProviders().catch(() => undefined);
     return items;
   }
@@ -948,19 +960,27 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
         return true;
       }
       case 'credential-activate': {
+        // ADDED (multi-account): the server switches which key it sends
+        // inference requests with; then the catalog (`providers`/`models`) and
+        // the quota snapshot are refreshed immediately, so the picker chips,
+        // the active card and the meter all follow within the same message
+        // burst.
         await client.activateCredential(message.id);
         await Promise.all([this.refreshCredentials(), this.refreshCatalog()]);
+        this.onAccountsChanged?.();
         return true;
       }
       case 'credential-rename': {
         await client.renameCredential(message.id, message.label ?? '');
         await this.refreshCredentials();
+        this.onAccountsChanged?.();
         return true;
       }
       case 'credential-remove': {
         await client.deleteCredential(message.id);
         await Promise.all([this.refreshCredentials(), this.refreshProviders().catch(() => undefined), this.refreshCatalog()]);
         this.onUsageLimitsChanged?.();
+        this.onAccountsChanged?.();
         return true;
       }
       case 'save-custom-provider': {

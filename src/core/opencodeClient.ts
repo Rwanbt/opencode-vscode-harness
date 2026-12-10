@@ -370,6 +370,19 @@ export class OpenCodeClient {
     return opencodeKeyOf(raw);
   }
 
+  /**
+   * ADDED (multi-account): every OpenCode account of the server credential
+   * store, each with the key behind it, so the quota collector can publish one
+   * card per account. Covers the `opencode` integration of the desktop build
+   * and the Go-only `opencode-go` one, in that order. Inactive accounts are
+   * included (they are what the switcher offers). SECRET: `key` is handed to
+   * the collector only; callers must never log or forward it.
+   */
+  async listOpencodeAccounts(options: { integrations?: string[] } = {}): Promise<OpenCodeAccountEntry[]> {
+    const raw = await this.rawCredentials();
+    return opencodeAccountsOf(raw, options.integrations ?? [...OPENCODE_ACCOUNT_INTEGRATIONS]);
+  }
+
   /** Raw `GET /api/credential` list. SECRET: values must not be logged. */
   private async rawCredentials(): Promise<Array<Record<string, any>>> {
     const payload = await this.request<{ data?: unknown } | unknown[]>('GET', '/api/credential', { directory: null });
@@ -663,6 +676,67 @@ export function opencodeKeyOf(entries: ReadonlyArray<Record<string, any>>): stri
     .map((entry) => ({ active: entry.active === true, key: typeof entry.value.key === 'string' ? (entry.value.key as string) : '' }))
     .filter((entry) => entry.key !== '');
   return keyed.find((entry) => entry.active)?.key ?? keyed[0]?.key;
+}
+
+/**
+ * ADDED (multi-account): the account-bearing integrations, most specific
+ * first. The desktop build keeps both OpenCode accounts under `opencode`;
+ * the Go-only integration is read when it holds a credential too.
+ */
+export const OPENCODE_ACCOUNT_INTEGRATIONS: readonly string[] = ['opencode', 'opencode-go'];
+
+/** ADDED (multi-account): one OpenCode account with its key. SECRET, never logged. */
+export interface OpenCodeAccountEntry {
+  credentialID: string;
+  integrationID: string;
+  label: string;
+  active: boolean;
+  key: string;
+}
+
+/**
+ * ADDED (multi-account): `GET /api/credential` → the accounts the quota cards
+ * and the model-picker switcher render. Only key credentials (`type: 'key'`)
+ * of one of `integrations` are accounts here: an OAuth grant is a sign-in, not
+ * a switchable account. A credential with no usable key is skipped, since
+ * nothing can be measured for it.
+ */
+export function opencodeAccountsOf(
+  entries: ReadonlyArray<Record<string, any>>,
+  integrations: readonly string[] = OPENCODE_ACCOUNT_INTEGRATIONS,
+): OpenCodeAccountEntry[] {
+  const accounts: OpenCodeAccountEntry[] = [];
+  const seen = new Set<string>();
+  for (const entry of entries ?? []) {
+    if (!entry || typeof entry !== 'object') continue;
+    const integrationID = typeof entry.integrationID === 'string' ? entry.integrationID : '';
+    if (!integrations.includes(integrationID)) continue;
+    const value = entry.value && typeof entry.value === 'object' ? entry.value : undefined;
+    if (!value || value.type !== 'key') continue;
+    const key = typeof value.key === 'string' ? value.key : '';
+    const credentialID = String(entry.id ?? '');
+    if (key === '' || credentialID === '' || seen.has(credentialID)) continue;
+    seen.add(credentialID);
+    accounts.push({
+      credentialID,
+      integrationID,
+      label: typeof entry.label === 'string' && entry.label !== '' ? entry.label : integrationID,
+      active: entry.active === true,
+      key,
+    });
+  }
+  // Integration priority, then the active account, then label: the active
+  // credential of the preferred integration is the first row.
+  const priority = (integrationID: string): number => {
+    const index = integrations.indexOf(integrationID);
+    return index === -1 ? integrations.length : index;
+  };
+  return accounts.sort((a, b) => {
+    const byIntegration = priority(a.integrationID) - priority(b.integrationID);
+    if (byIntegration !== 0) return byIntegration;
+    if (a.active !== b.active) return a.active ? -1 : 1;
+    return a.label.localeCompare(b.label);
+  });
 }
 
 async function toError(response: Response): Promise<OpenCodeError> {

@@ -301,7 +301,7 @@
     "watch": "node esbuild.mjs --watch",
     "typecheck": "tsc --noEmit",
     "lint": "eslint src",
-    "test:unit": "node esbuild.mjs --tests && node --test dist-test/*.test.cjs",
+    "test:unit": "node esbuild.mjs --tests && node --test \"dist-test/**/*.test.cjs\"",
     "pretest": "pnpm run build && pnpm run test:unit",
     "test:integration": "node ./test-runner/runTests.mjs",
     "test": "pnpm run pretest && pnpm run test:integration",

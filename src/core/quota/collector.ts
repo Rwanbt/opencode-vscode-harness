@@ -18,7 +18,14 @@
  */
 
 import type { QuotaKind, QuotaMessage, QuotaProvider, QuotaWindow } from '../../webview/protocolQuota';
-import { meterPercentOf, pickQuotaProvider, quotaKindOfModel } from '../../webview/protocolQuota';
+import {
+  accountCardFor,
+  meterPercentOf,
+  opencodeAccountCardID,
+  opencodeAccountLabel,
+  pickQuotaProvider,
+  quotaKindOfModel,
+} from '../../webview/protocolQuota';
 import { worstPercent } from './format';
 import { ADAPTERS, MissingCredential, opencodeGoQuota, providerShell, type AdapterContext, type AdapterResult } from './adapters';
 import type { QuotaMapping } from './map';
@@ -102,7 +109,36 @@ export interface QuotaContext extends AuthExtras {
    * and the environment, and it is never logged.
    */
   opencodeGoKey?: () => Promise<string | undefined>;
+  /**
+   * ADDED (multi-account): every OpenCode account (credential) of the server,
+   * each with the gateway key behind it. One card is published per entry; the
+   * `active` one is the credential the server sends requests with. Values are
+   * only read here, never logged, never put on a message.
+   */
+  opencodeAccounts?: () => Promise<OpenCodeAccount[]>;
+  /**
+   * ADDED (multi-account): integration ids that take part in the account
+   * switcher, in priority order (default `['opencode', 'opencode-go']`).
+   */
+  accountIntegrations?: string[];
 }
+
+/** ADDED (multi-account): one OpenCode account as the credential store reports it. */
+export interface OpenCodeAccount {
+  credentialID: string;
+  integrationID: string;
+  label: string;
+  active: boolean;
+  /** Gateway key. SECRET: never logged, never published. */
+  key: string;
+}
+
+/**
+ * ADDED (multi-account): the integrations holding OpenCode accounts, in the
+ * order the collector prefers them (the desktop build stores both accounts
+ * under `opencode`; the Go-only build uses `opencode-go`).
+ */
+export const DEFAULT_ACCOUNT_INTEGRATIONS: readonly string[] = ['opencode', 'opencode-go'];
 
 // ---------------------------------------------------------------------------
 // Small helpers
@@ -403,10 +439,30 @@ export class QuotaCollector {
     const activeKind = quotaKindOfModel(active?.providerID, active?.modelID);
     const kinds = this.kindsToCollect(sources, activeKind);
 
+    // ADDED (multi-account): the OpenCode accounts can be read once per poll.
+    const accounts = await this.readAccounts();
+
     const entries: QuotaProvider[] = [];
+    const seenCards = new Set<string>();
     for (const kind of kinds) {
+      if (kind === 'opencode-go') {
+        // One card per Go-capable account: the Go windows (and the Console
+        // budgets) belong to the signed-in workspace, which every account of
+        // the integration shares, so each card is keyed to its own credential
+        // and only the active one carries the budgets.
+        for (const card of await this.describeAccounts(accounts, sources, activeKind)) {
+          if (!seenCards.has(card.id)) {
+            seenCards.add(card.id);
+            entries.push(card);
+          }
+        }
+        continue;
+      }
       const entry = await this.describe(kind, sources);
-      if (entry) entries.push(entry);
+      if (entry && !seenCards.has(entry.id)) {
+        seenCards.add(entry.id);
+        entries.push(entry);
+      }
     }
 
     // Only cards that answer are published; when none does, the failures are,
@@ -415,9 +471,11 @@ export class QuotaCollector {
     // an answer too: it is published with its reason instead of vanishing.
     const ok = entries.filter((entry) => entry.status === 'ok');
     const visible = ok.length > 0 ? ok : entries.filter((entry) => entry.status === 'error');
+    const activeCard = accountCardFor(visible, active);
     visible.sort((a, b) => {
-      const aActive = a.kind === activeKind ? 1 : 0;
-      const bActive = b.kind === activeKind ? 1 : 0;
+      // ADDED: the active account of the active family leads its group.
+      const aActive = (a.kind === activeKind ? 1 : 0) + (activeCard !== undefined && a.id === activeCard.id ? 2 : 0);
+      const bActive = (b.kind === activeKind ? 1 : 0) + (activeCard !== undefined && b.id === activeCard.id ? 2 : 0);
       if (aActive !== bActive) return bActive - aActive;
       return a.label.localeCompare(b.label);
     });
@@ -430,7 +488,13 @@ export class QuotaCollector {
       generatedAt: new Date(sources.now).toISOString(),
     };
     // ADDED (parity §8.1): the Console budgets ride on the quota snapshot.
-    const budgets = this.consoleBudgets ?? [];
+    // ADDED (multi-account): they belong to the active account card, so a
+    // reading taken for one account never decorates another account's card.
+    const activeAccount = activeProvider?.account;
+    const budgets =
+      activeAccount !== undefined && this.accountBudgets.size > 0
+        ? (this.accountBudgets.get(activeProvider?.id ?? '') ?? [])
+        : (this.consoleBudgets ?? []);
     if (budgets.length > 0) {
       message.consoleBudgets = budgets;
     }
@@ -483,9 +547,126 @@ export class QuotaCollector {
     return spec !== undefined;
   }
 
+  /**
+   * ADDED (multi-account): every OpenCode account card.
+   *
+   * - No account API, or no account with a usable key: the single legacy
+   *   `opencode-go` card, exactly as before.
+   * - Otherwise one card per credential (`opencode-go:<credentialID>`), each
+   *   measured with **its own** key through `…/inference/go/v1/usage`, so two
+   *   accounts show two different percentages.
+   * - When `usage/limits` reports the Go windows they fill every card (the
+   *   server only knows the active account). Cards of an inactive account then
+   *   keep their own key reading, which is the per-account truth; the active
+   *   card gets the server windows (`limited`, `resetsAt`).
+   */
+  private async describeAccounts(
+    accounts: OpenCodeAccount[],
+    sources: CredentialSources,
+    activeKind: QuotaKind | undefined,
+  ): Promise<QuotaProvider[]> {
+    const keyed = accounts.filter((account) => typeof account.key === 'string' && account.key !== '');
+    if (keyed.length === 0) {
+      const single = await this.describe('opencode-go', sources);
+      return single ? [single] : [];
+    }
+    const activeID = keyed.find((account) => account.active)?.credentialID;
+    const cards: QuotaProvider[] = [];
+    for (const account of keyed) {
+      const isActive = account.credentialID === activeID;
+      const card =
+        isActive && activeKind === 'opencode-go'
+          ? await this.describeAccount('opencode-go', sources, account, true)
+          : await this.describeAccount('opencode-go', sources, account, false);
+      if (card) cards.push(card);
+    }
+    return cards;
+  }
+
+  /**
+   * One account card: cache, adapter (this account's key), stale fallback and
+   * finalisation — the pre-existing `describe` pipeline, addressed by the card
+   * id `opencode-go:<credentialID>` so the cache stays per account.
+   */
+  private async describeAccount(
+    kind: QuotaKind,
+    sources: CredentialSources,
+    account: OpenCodeAccount,
+    preferServer: boolean,
+  ): Promise<QuotaProvider | undefined> {
+    const cardID = opencodeAccountCardID(account.integrationID, account.credentialID);
+    const label = opencodeAccountLabel({ credentialID: account.credentialID, label: account.label });
+    const cached = this.good.get(cardID);
+    const shell = { ...providerShell(cardID, label, kind), account: { credentialID: account.credentialID, label: account.label, active: account.active === true } };
+
+    let result: AdapterResult | undefined;
+    try {
+      let fromServer: AdapterResult | undefined;
+      if (preferServer) {
+        const card = await this.limitsCard(sources.now);
+        if (card) {
+          fromServer = { status: 'ok', mapping: card };
+          const windows = card.windows.length;
+          if (windows > 0) this.accountBudgets.set(cardID, this.consoleBudgets);
+        }
+      }
+      result = fromServer ?? (await opencodeGoQuota(account.key, { fetchImpl: this.context.fetchImpl, sessionId: this.context.sessionId }));
+      if (result.status === 'ok' && result.mapping.windows.length === 0) {
+        // Nothing measured with this account's key: keep the server windows.
+        const shared = await this.limitsCard(sources.now);
+        if (shared) result = { status: 'ok', mapping: shared };
+      }
+    } catch (error) {
+      if (error instanceof MissingCredential) return undefined;
+      result = { status: 'error', reason: error instanceof Error ? error.message : String(error) };
+    }
+
+    const entry = applyResult(shell, result);
+    if (entry.account) entry.account.active = account.active === true;
+    if (entry.status === 'ok') {
+      const readAt = new Date(sources.now).toISOString();
+      this.good.set(cardID, { at: sources.now, readAt, entry: clone(entry) });
+      return finalize(entry, kind, readAt, false, entry.plan ?? null);
+    }
+    if (cached && sources.now - cached.at < STALE_MAX_MS) {
+      const fallback = finalize(cached.entry, kind, cached.readAt, true, cached.entry.plan ?? null);
+      if (fallback.account) fallback.account.active = account.active === true;
+      return fallback;
+    }
+    return finalize(entry, kind, null, false, entry.plan ?? null);
+  }
+
+  /** ADDED: the accounts of the server credential store (read once per poll). */
+  private async readAccounts(): Promise<OpenCodeAccount[]> {
+    if (!this.context.opencodeAccounts) return this.cachedAccounts ?? [];
+    try {
+      const accounts = await this.context.opencodeAccounts();
+      const integrations = this.context.accountIntegrations ?? DEFAULT_ACCOUNT_INTEGRATIONS;
+      const kept = (Array.isArray(accounts) ? accounts : [])
+        .filter((account) => account && typeof account === 'object' && integrations.includes(account.integrationID))
+        .filter((account) => typeof account.credentialID === 'string' && account.credentialID !== '');
+      this.cachedAccounts = kept;
+      return kept;
+    } catch {
+      // A failed credential read must not empty the panel: reuse the last good list.
+      return this.cachedAccounts ?? [];
+    }
+  }
+
+  /** ADDED (multi-account): forget cached account keys after a credential switch. */
+  invalidateAccounts(): void {
+    this.cachedAccounts = undefined;
+    this.cachedGoKey = undefined;
+    this.cachedGoKeyAt = 0;
+  }
+
+  private cachedAccounts: OpenCodeAccount[] | undefined;
+
+  /** ADDED (multi-account): budgets are attached to the active account card. */
+  private readonly accountBudgets = new Map<string, QuotaMessage['consoleBudgets']>();
+
   /** One card: cache policy, adapter, stale fallback, finalisation. */
-  private async describe(kind: QuotaKind, sources: CredentialSources): Promise<QuotaProvider | undefined> {
-    const label = this.options.labelOf?.(kind) ?? DEFAULT_LABELS[kind];
+  private async describe(kind: QuotaKind, sources: CredentialSources): Promise<QuotaProvider | undefined> {    const label = this.options.labelOf?.(kind) ?? DEFAULT_LABELS[kind];
     const cached = this.good.get(kind);
     const refreshMs = kind === 'anthropic' ? ANTHROPIC_REFRESH_MS : 0;
     if (cached && refreshMs > 0 && sources.now - cached.at < refreshMs) {

@@ -69,6 +69,8 @@ const testConfig = {
     'src/core/quota/format.test.ts',
     'src/core/quota/credentials.test.ts',
     'src/core/quota/collector.test.ts',
+    // Multi-account: one quota card per OpenCode credential (docs/host-protocol.md §10).
+    'src/core/quota/accounts.test.ts',
     'src/core/quota/index.test.ts',
     'src/core/accounts/opencodeAuth.test.ts',
     'src/core/accounts/oauth.test.ts',

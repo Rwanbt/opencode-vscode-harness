@@ -130,6 +130,16 @@ export interface CredentialDTO {
   active: boolean;
 }
 
+/**
+ * ADDED (multi-account): one account row of the model-picker switcher, as
+ * grouped under `credentials.accounts[integrationID]`.
+ */
+export interface AccountDTO {
+  credentialID: string;
+  label: string;
+  active: boolean;
+}
+
 /** ADDED (parity §9.25): a custom (OpenAI-compatible) provider of the user config. */
 export interface CustomProviderDTO {
   id: string;
@@ -329,8 +339,13 @@ export type HostToWebview =
   /**
    * ADDED (parity §9.19 / §3.1): `GET /api/credential` summaries (never values)
    * so the providers panel can activate / rename / remove an account.
+   *
+   * ADDED (multi-account): `accounts` groups the same summaries per
+   * account-bearing integration (`opencode`, `opencode-go`), active first and
+   * then by label — exactly what the model picker's account switcher renders.
+   * `items` stays the flat list; both carry ids and labels only.
    */
-  | { type: 'credentials'; items: CredentialDTO[] }
+  | { type: 'credentials'; items: CredentialDTO[]; accounts?: Record<string, AccountDTO[]> }
   /**
    * ADDED (parity §9.25): the custom providers declared in the user's global
    * OpenCode config document (`GET /api/config` → first `document` entry with a

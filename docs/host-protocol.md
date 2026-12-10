@@ -47,7 +47,8 @@ subscription accounts into the providers panel (they stay available in the uncha
 | { type: 'todos'; sessionID: string; items: Array<{ content: string; status: string }> }
 | { type: 'diff'; sessionID: string; files: FileDiffDTO[]; mode?: 'turn' | 'working' }
 | { type: 'revert'; sessionID: string; messageID?: string; files?: FileDiffDTO[] }
-| { type: 'credentials'; items: Array<{ id: string; integrationID: string; label: string; type: 'key'|'oauth'|'external'|'command'|'env'; active: boolean }> }
+| { type: 'credentials'; items: Array<{ id: string; integrationID: string; label: string; type: 'key'|'oauth'|'external'|'command'|'env'; active: boolean }>;
+    accounts?: Record<string, Array<{ credentialID: string; label: string; active: boolean }>> }   // §10: per-integration account switcher
 | { type: 'custom-providers'; providers: Array<{ id: string; name: string; baseURL?: string; models: Array<{ id: string; name: string }> }> }
 | { type: 'context-usage'; sessionID: string; usage: { window: { measured, limit, compactionTrigger?, reserve?, lastOutput?, lastReasoning?, model? },
     buckets: Array<{ label: string; tokens: number }>; estimatedTotal?: number;
@@ -80,7 +81,7 @@ else from the Go key of the credential store (§9.2). `accounts` / `account-stat
 | `todos` | after `ready`, session switch, transcript changes, `session.tool.success`, run end |
 | `diff` | `refresh-diff`, session switch, run end |
 | `revert` | session switch, `session.revert.staged/cleared/committed`, after `revert`/`redo` |
-| `credentials` | after `ready`, `credential-*`, `credential.updated/switched`, `integration.updated`, `reload-config` |
+| `credentials` | after `ready`, `credential-*` (including `credential-activate`, §10), `credential.updated/switched`, `integration.updated`, `reload-config` |
 | `custom-providers` | after `ready`, `save-custom-provider`, `reload-config` |
 | `context-usage` | session switch, `session.execution.succeeded`, `session.compaction.ended` |
 | `client-command` | a typed `/name` the client owns and the host does not perform |
@@ -119,7 +120,7 @@ else from the Go key of the credential store (§9.2). `accounts` / `account-stat
 | `mcp-signin` | `{ server }` | first form-less OAuth method of `Mcp.Server.integrationID`, progress via `provider-auth` |
 | `open-usage` | `{}` | refreshes `usage-limits` |
 | `reload-config` | `{}` | `POST /api/location/reload` then every catalog message |
-| `credential-activate` | `{ id, label? }` | `POST /api/credential/:id/activate` |
+| `credential-activate` | `{ id, label? }` | `POST /api/credential/:id/activate`, then `credentials` + `providers`/`catalog` + a fresh `quota` (§10) |
 | `credential-rename` | `{ id, label }` | `PATCH /api/credential/:id { label }` |
 | `credential-remove` | `{ id, label? }` | `DELETE /api/credential/:id` |
 | `save-custom-provider` | `{ id, name, baseURL, apiKey?, models: Array<{ id, name }> }` | edits the user config document (`GET /api/config` → first `document.path`), stores the key through `POST /api/credential` (`custom-<id>`) or the env-secret store, `POST /api/location/reload` |
@@ -143,3 +144,80 @@ else from the Go key of the credential store (§9.2). `accounts` / `account-stat
 - `GET /api/experimental/usage/limits` is `null` on this machine (no Console sign-in); OpenCode Go windows then
   come from the credential key against `https://opencode.ai/inference/go/v1/usage` (percentages only, no
   `limited`/budgets).
+
+---
+
+## 10. Multiple OpenCode accounts (added)
+
+The desktop credential store can hold **several OpenCode accounts at once** (`GET /api/credential`, one
+credential per account; on this machine two, both `integrationID: 'opencode'`, labels `OpenCode` and
+`OpenCode 2`). The host renders one quota card per account and lets the model picker switch which account the
+server uses. No credential value ever leaves the host: messages carry ids, labels and flags only.
+
+### 10.1 `quota` — one card per account
+
+`QuotaProvider` gained one optional field (`protocolQuota.ts`):
+
+```ts
+interface QuotaAccountRef { credentialID: string; label: string; active: boolean }   // active = the key the server uses
+interface QuotaProvider { …; account?: QuotaAccountRef }
+```
+
+| Card | `id` | Meaning |
+| --- | --- | --- |
+| Account card (one per credential) | `opencode-go:<credentialID>` (`opencode` integration) or `opencode-go:opencode-go/<credentialID>` (`opencode-go` integration) | That account's own Go windows |
+| Legacy card (no account list) | `opencode-go` | Unchanged single card, `account` absent |
+
+- Card `label`: `OpenCode Go · <credential label>`, or `OpenCode Go · ••••<4-char suffix>` when the credential
+  has no label; a duplicated label gets its masked suffix appended so two cards never read the same.
+- Card source: `GET /api/experimental/usage/limits` → `data.go` for the **active** account when it reports
+  windows (it is also the only source of `limited`/`resetsAt`), otherwise each card is measured from **its own**
+  credential key against `https://opencode.ai/inference/go/v1/usage` (the pre-existing adapter). An inactive
+  account therefore shows its own percentages, not the active account's.
+- `message.activeProviderID` / `message.meterPct` follow the **active credential's card** whenever the active
+  model belongs to `opencode`/`opencode-go`; every other family keeps its single card and the existing
+  `pickQuotaProvider` order.
+- `message.consoleBudgets` stays attached to the active account card (a reading for one account never decorates
+  another account's card).
+- Ordering: active-family cards first, active credential first inside the OpenCode group, then by label.
+- All other cards are unchanged.
+
+Confirmed live (server 2.5.1, both cards `status: 'ok'`):
+
+| Card id | Label | `account.active` | rolling | weekly | monthly |
+| --- | --- | --- | --- | --- | --- |
+| `opencode-go:cred_2098a69da001hptRPzPmI8eWh1` | `OpenCode Go · OpenCode` | `true` | 0 % | 22 % | 11 % |
+| `opencode-go:cred_2098ac11b001oGW5bULGzOeCCS` | `OpenCode Go · OpenCode 2` | `false` | 0 % | 7 % | 3 % |
+
+`activeProviderID = opencode-go:cred_2098a69da001hptRPzPmI8eWh1`, `meterPct = 22`.
+
+### 10.2 `credentials` — the account switcher data
+
+```ts
+{ type: 'credentials',
+  items: CredentialDTO[],                              // unchanged flat list (all integrations)
+  accounts?: Record<string, AccountDTO[]> }            // NEW: per integration, active first, then label
+type AccountDTO = { credentialID: string; label: string; active: boolean }
+```
+
+- `accounts` only contains account-bearing integrations (`opencode`, `opencode-go`) and only `key`/`env`
+  credentials (an OAuth grant is a sign-in, not a switchable account). An integration with a single credential
+  still appears — the UI decides whether a group needs chips.
+- Sent on `ready` and after every `credential-*` request (activate, rename, remove), a `credential.updated` /
+  `credential.switched` / `integration.updated` server event, and `reload-config`.
+- `items` is unchanged, so the providers panel keeps working; `accounts` is purely additive.
+
+### 10.3 Switching
+
+`credential-activate { id }` (already in `WebviewToHostParity`) now:
+
+1. `POST /api/credential/:id/activate` — makes the server use that key for inference,
+2. re-sends `credentials` (+ `providers`), re-sends the catalog messages (`catalog`, `models`, `model-prefs`),
+3. drops the collector's cached account keys and **pushes a fresh `quota` immediately** (no 20 s wait), so the
+   `account.active` flags, the active card and `meterPct` follow the switch at once.
+
+Verified live against the desktop server: activating `OpenCode 2` flips `active` to that credential in the next
+`GET /api/credential`, and activating the first account flips it back.
+
+Unit coverage: `src/core/quota/accounts.test.ts` (card-per-credential mapping, labels/ids, meter follows the
+active credential, switch, legacy fallback, error handling, `usage/limits` on the active card).

@@ -327,9 +327,20 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       // server endpoint when it has them; §9.2 supplies the key otherwise.
       usageLimitsApi: () => chatView.usageLimitsProvider(),
       goKeyApi: async () => (await getClient()).opencodeGoKey().catch(() => undefined),
+      // ADDED (multi-account): one quota card per OpenCode credential, each
+      // measured with its own key (cards `opencode-go:<credentialID>`).
+      accountsApi: async () =>
+        (await getClient())
+          .listOpencodeAccounts()
+          .then((accounts) => accounts.map(({ credentialID, integrationID, label, active, key }) => ({ credentialID, integrationID, label, active, key })))
+          .catch(() => []),
     });
     chatView.extraHandler = (message) => quota.handle(message as never);
     chatView.onUsageLimitsChanged = () => quota.refresh();
+    // ADDED (multi-account): after `credential-activate` (or a rename/remove)
+    // the chat view asks for a fresh snapshot with the new active flags and the
+    // re-keyed cards, instead of showing the previous account's numbers.
+    chatView.onAccountsChanged = () => quota.invalidateAccounts();
     context.subscriptions.push({ dispose: () => quota.dispose() });
   }
   context.subscriptions.push(
@@ -504,9 +515,17 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
         client.listModels().catch(() => []),
       ]);
       const goKey = await client.opencodeGoKey().catch(() => undefined);
+      // ADDED (multi-account): the switcher rows, without the keys they carry.
+      const accounts = (await client.listOpencodeAccounts().catch(() => [])).map(({ credentialID, integrationID, label, active }) => ({
+        credentialID,
+        integrationID,
+        label,
+        active,
+      }));
       return {
         commands: commandRows(commands).map((row) => ({ name: row.name, kind: row.kind, action: row.action })),
         credentials,
+        accounts,
         // Whether a Go key is reachable, never the key itself.
         hasGoKey: goKey !== undefined && goKey !== '',
         mcp,
