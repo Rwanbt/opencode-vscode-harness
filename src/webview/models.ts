@@ -78,7 +78,7 @@ export function openModelPicker(anchor: HTMLElement): void {
           if (isCollapsed) return;
           if (id.startsWith('p:')) {
             const pid = id.slice(2);
-            const accounts = store.credentials.filter((c) => c.integrationID === pid || (pid.startsWith('opencode') && c.integrationID.startsWith('opencode') && c.integrationID === pid));
+            const accounts = store.credentials.filter((c) => (c.type === undefined || c.type === 'key' || c.type === 'api') && (c.integrationID === pid || (pid.startsWith('opencode') && c.integrationID.startsWith('opencode'))));
             if (accounts.length > 1) {
               const chips = el('div', 'variant-chips accounts');
               for (const a of accounts) {
