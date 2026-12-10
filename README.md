@@ -1,4 +1,4 @@
-# OpenCode for VS Code
+# OpenCode V2 for VS Code
 
 **🇬🇧 English** · [🇫🇷 Français](#français)
 
@@ -142,7 +142,16 @@ to the clipboard when no method is available.
 ## Experimental: agent sessions (Layer C)
 
 OpenCode sessions can appear as native chat sessions. That needs a **proposed
-API**, which VS Code only grants when the extension is listed in `argv.json`:
+API**, which VS Code only grants to an extension that *declares* it — and an
+extension that declares a proposal it was not granted is refused at startup.
+
+That is why the published package declares no proposal: it installs and runs
+everywhere. To try Layer C, build the experimental variant instead:
+
+```bash
+pnpm run package:proposed   # opencode-harness-proposed.vsix
+code --install-extension opencode-harness-proposed.vsix --force
+```
 
 1. Command Palette → *Preferences: Configure Runtime Arguments*
    (`~/.vscode/argv.json`), then add:
@@ -322,6 +331,15 @@ copié dans le presse-papiers si aucune méthode n'est disponible.
 
 Ces sessions nécessitent une API proposée, que VS Code n'accorde que si
 l'extension est déclarée :
+
+La version publiée ne déclare **aucune** API expérimentale : une extension qui
+en déclare une sans l'avoir obtenue est refusée au démarrage. Pour essayer la
+couche C, construire la variante expérimentale :
+
+```bash
+pnpm run package:proposed   # opencode-harness-proposed.vsix
+code --install-extension opencode-harness-proposed.vsix --force
+```
 
 1. Palette de commandes → *Preferences: Configure Runtime Arguments*
    (`~/.vscode/argv.json`) et ajouter :

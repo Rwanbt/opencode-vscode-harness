@@ -46,3 +46,4 @@ service.json
 # --- Scanner / audit output -------------------------------------------------
 docs/secret-scan-report.json
 .dsh/
+opencode-harness-proposed.vsix

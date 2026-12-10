@@ -143,14 +143,24 @@ function createWorkspace() {
  * proposal it was not granted, which is what a plain launch does; layer C is
  * covered by a separate run with `--enable-proposed-api`.
  */
-async function buildExtensionCopy(source, destination, { stripProposals, entry }) {
+async function buildExtensionCopy(source, destination, { stripProposals, withProposals, entry }) {
   const manifest = JSON.parse(readFileSync(join(source, 'package.json'), 'utf8'));
+  if (withProposals) {
+    // The published manifest declares no proposal (VS Code would refuse to
+    // activate a normal install); the experimental build adds it back, exactly
+    // like scripts/package-proposed.mjs.
+    manifest.enabledApiProposals = ['chatSessionsProvider'];
+  }
   if (stripProposals) {
     delete manifest.enabledApiProposals;
     if (manifest.contributes) {
       delete manifest.contributes.chatSessions;
     }
   }
+  // The extension activates lazily in normal use; this harness runs its suite
+  // inside `activate()`, so the test copy must activate eagerly, otherwise the
+  // launch only works when VS Code happens to restore the chat view.
+  manifest.activationEvents = [...new Set([...(manifest.activationEvents ?? []), 'onStartupFinished'])];
   rmSync(destination, { recursive: true, force: true });
   mkdirSync(destination, { recursive: true });
   const outfile = join(destination, 'dist', 'extension.js');
@@ -441,9 +451,10 @@ async function main() {
     });
     // B. same, with the proposed API granted and the experimental setting on:
     // the chat-sessions layer (C) registers, exactly as argv.json allows it.
+    const extensionPathB = await buildExtensionCopy(repoRoot, join(outdir, 'extension-host-b'), { stripProposals: false, withProposals: true, entry: 'src/extension.ts' });
     await run('B. --enable-proposed-api + agentSessions', {
       ...hostArgs,
-      extensionPath: repoRoot,
+      extensionPath: extensionPathB,
       userDataDir: (() => {
         const dir = mkdtempSync(join(outdir, 'userdata-b-'));
         writeSettings(dir, { 'security.workspace.trust.enabled': false, 'opencode.experimental.agentSessions': true });
