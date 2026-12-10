@@ -112,6 +112,10 @@ POST /api/session/:id/permission/:p   answer tool permission requests
 - **Theme-native UI** built on `--vscode-*` variables, CSP with a per-load nonce.
 - **Copilot Chat participant** `@opencode` with `/new`, `/plan`, `/build`; one
   OpenCode session per chat thread; cancelling interrupts the run.
+- **Connect your phone**: the phone button in the header opens a popover that
+  turns on OpenCode's remote access (OpenTunnel), shows the pairing QR code the
+  official OpenCode app scans, and turns it off again — exactly what OpenCode
+  Desktop's *Pair a device* does. See [docs/tunnel.md](docs/tunnel.md).
 
 ## Commands
 

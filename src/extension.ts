@@ -7,6 +7,9 @@ import { AgentSessions } from './agentSessions';
 import { ChatParticipant } from './chatParticipant';
 import { ChatViewProvider, SharedState } from './chatView';
 import { buildDeepLink, discoverService, findDesktopClis, readServiceConfig } from './core/desktopDiscovery';
+// ADDED (tunnel): run the CLI so it turns the service's remote access on or off (docs/tunnel.md).
+import { runCli } from './core/tunnel';
+import { expandPath } from './core/paths';
 import { authMethods } from './core/catalog';
 import { OpenCodeClient } from './core/opencodeClient';
 import { ProviderAuthEvent, ProvidersService } from './core/providers';
@@ -305,7 +308,26 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       origin: manager?.current?.origin,
       baseUrl: manager?.current?.baseUrl,
       version: manager?.current?.version,
+      // ADDED (tunnel): the host's own server credential; it is never posted to the webview or logged.
+      password: manager?.current?.password,
     }),
+    // ADDED (tunnel): the CLI that owns the background service's settings (`opencode service set remote`),
+    // preferring the one bundled with OpenCode Desktop, else `opencode.binaryPath`, else `opencode` on PATH.
+    cliPath: () => {
+      const configured = vscode.workspace.getConfiguration('opencode').get<string>('binaryPath', '').trim();
+      if (configured !== '') return expandPath(configured, homedir());
+      const desktop = findDesktopClis()[0];
+      return desktop && existsSync(desktop.cliPath) ? desktop.cliPath : 'opencode';
+    },
+    runCli: (cli, args, timeoutMs) => runCli(cli, args, timeoutMs),
+    // ADDED (tunnel): a spawned `serve` reads the service configuration once, at startup, so the server the
+    // extension talks to has to be opened again after the CLI changed `remote`.
+    restartServer: async () => {
+      if (!manager) return;
+      const server = await manager.restart(directory());
+      channel.appendLine(`[server] restarted after a tunnel change: ${server.baseUrl} (${server.origin})`);
+      view?.notifyServerReplaced();
+    },
     sessionID: () => currentSessionID,
     setSessionID: (id) => {
       currentSessionID = id;
@@ -564,6 +586,9 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       // The password itself is never reported: only whether it was found.
       desktop: { serviceState: discoverService() ? { url: discoverService()!.url, pid: discoverService()!.pid } : undefined, clis: findDesktopClis().length, serviceConfig: readServiceConfig()?.password !== undefined },
     })),
+    // ADDED (tunnel): the "Connect your phone" state the webview would receive. Read-only: it never
+    // starts or stops remote access, so the integration suite can check the wire shape offline.
+    vscode.commands.registerCommand('opencode._test.tunnel', async () => view?.lastTunnel ?? { status: 'off' }),
     vscode.commands.registerCommand('opencode._test.models', async () => {
       const client = await getClient();
       return client.listModels();
@@ -621,10 +646,11 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 
 export function deactivate(): void {
   log?.appendLine('[deactivate] stopping OpenCode server connection');
-  manager?.dispose();
-  manager = undefined;
+  // ADDED (tunnel): never leave an internet-facing tunnel running after the window closes.
   view?.dispose();
   view = undefined;
+  manager?.dispose();
+  manager = undefined;
   participant?.dispose();
   participant = undefined;
   agentSessions?.dispose();

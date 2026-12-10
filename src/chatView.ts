@@ -28,6 +28,8 @@ import type { ConfigEntry, FileDiffInfo, McpServerInfo, SessionMessage as AnySes
 import { customProvidersOf, saveCustomProvider as saveCustomProviderConfig } from './core/customProviders';
 // ADDED (multi-account): the per-integration account rows of `credentials`.
 import { accountsByIntegration } from './webview/protocolQuota';
+// ADDED (tunnel): "Connect your phone" — OpenTunnel remote access + pairing QR code (`docs/tunnel.md`).
+import { readServiceConfigFile, TunnelService } from './core/tunnel';
 import { openDiff, type DiffDocumentProvider } from './core/diffHost';
 
 import { ProviderAuthEvent, providerAuthMessage } from './core/providers';
@@ -46,7 +48,7 @@ import type { CredentialDTO, FileDiffDTO, HostToWebview, ModelOption, ModelOptio
 export interface SharedState {
   client(): Promise<OpenCodeClient>;
   directory(): string;
-  serverSummary(): { origin?: string; baseUrl?: string; version?: string };
+  serverSummary(): { origin?: string; baseUrl?: string; version?: string; password?: string };
   /**
    * Provider connections (connect/disconnect + the rows the UI lists). Created
    * by the extension so the connect commands and every surface share it.
@@ -64,6 +66,15 @@ export interface SharedState {
   diffs: Pick<DiffDocumentProvider, 'set'>;
   /** ADDED (parity §9.21): the flattened transcript of every session (chat participant + export). */
   transcripts: Map<string, SessionMessage[]>;
+  /** ADDED (tunnel): the `opencode`/`opencode-cli` binary the extension may run (service commands), if any. */
+  cliPath(): string | undefined;
+  /** ADDED (tunnel): runs a CLI command to completion (nothing it prints is logged). */
+  runCli(cli: string, args: string[], timeoutMs?: number): Promise<{ code: number | null; stdout: string; stderr: string }>;
+  /**
+   * ADDED (tunnel): makes the extension re-open its server, so a `remote` setting the CLI just wrote is
+   * read by a freshly started `serve` (the desktop's own service restarts itself).
+   */
+  restartServer?(): Promise<void>;
 }
 
 /**
@@ -136,6 +147,8 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
   private diffMode: 'turn' | 'working' = 'working';
   /** ADDED (parity): the last transcript read, for todos/revert/undo. */
   private readonly lastMessages = new Map<string, SessionMessage[]>();
+  /** ADDED (tunnel): "Connect your phone" state (OpenTunnel remote access + pairing code). */
+  private readonly tunnel: TunnelService;
 
   constructor(
     private readonly extensionUri: vscode.Uri,
@@ -147,6 +160,51 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
       load: async () => (await this.client()).usageLimits(),
       onSnapshot: (snapshot) => this.onUsageLimits(snapshot),
     });
+    // ADDED (tunnel): remote access is a property of the *server*, which may be the desktop's background
+    // service or one this extension spawned, so the view asks it (never the desktop's own state) and uses
+    // the configured OpenCode CLI to flip the service setting, exactly like the desktop's switch does.
+    this.tunnel = new TunnelService({
+      request: async <T>(method: 'GET' | 'POST', path: string) => (await this.client()).request<T>(method, path, { directory: null }),
+      serverOrigin: async () => (await this.client()).baseUrl,
+      serverPassword: () => this.shared.serverSummary().password,
+      cli: () => shared.cliPath(),
+      restartServer: () => (shared.restartServer ? shared.restartServer() : Promise.resolve()),
+      readServiceConfig: (file) => readServiceConfigFile(file),
+      runCli: (cli, args, timeoutMs) => shared.runCli(cli, args, timeoutMs),
+      log: (message) => this.log.appendLine(message),
+      onState: (state) => this.post({ type: 'tunnel', ...state }),
+      now: () => Date.now(),
+      sleep: (ms, signal) => new Promise((resolve) => {
+        const timer = setTimeout(resolve, ms);
+        signal?.addEventListener('abort', () => {
+          clearTimeout(timer);
+          resolve();
+        }, { once: true });
+      }),
+      loadPairing: () => this.tunnelPairing,
+      savePairing: (value) => {
+        this.tunnelPairing = value;
+      },
+      clearPairing: () => {
+        this.tunnelPairing = undefined;
+      },
+    });
+  }
+
+  /** ADDED (tunnel): `{ hadRemote }` of the remote-access change this view made, while it is on. */
+  private tunnelPairing: string | undefined;
+
+  /** ADDED (tunnel): the last `tunnel` state — what `opencode._test.tunnel` reports (no secret in it). */
+  get lastTunnel(): { status: string; url?: string; qrPayload?: string; qrSvgLength?: number; expiresAt?: number; message?: string } {
+    const state = this.tunnel.current;
+    return {
+      status: state.status,
+      url: state.url,
+      qrPayload: state.qrPayload,
+      qrSvgLength: state.qrSvg?.length,
+      expiresAt: state.expiresAt,
+      message: state.message,
+    };
   }
 
   /** Posts a screenshot-able context chip from the editor. */
@@ -223,6 +281,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
         <span class="chevron" data-icon="chevron"></span>
       </button>
       <div class="header-actions">
+        <button id="phone-button" class="icon-btn phone-btn" title="Connect your phone" aria-haspopup="dialog" data-icon="phone"></button>
         <div id="context-ring" class="context-ring" tabindex="0" role="img" aria-label="Context usage"></div>
         <button id="quota-ring" class="quota-ring" title="Subscription quotas" aria-haspopup="dialog"></button>
         <button id="session-menu" class="icon-btn" title="Session actions" data-icon="more"></button>
@@ -355,6 +414,8 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
           await Promise.all([this.refreshCommands().catch(() => undefined), this.refreshProviders().catch(() => undefined)]);
           // ADDED (parity): every initial-state message goes out after `ready`.
           this.postModelPrefs();
+          // ADDED (tunnel): the phone popover needs the state as soon as the view is ready.
+          void this.tunnel.status().catch(() => undefined);
           await this.refreshMcp();
           await this.refreshUsageLimits();
           await this.refreshCredentials();
@@ -987,6 +1048,16 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
         await this.saveCustomProvider(message);
         return true;
       }
+      // ADDED (tunnel): "Connect your phone" (docs/tunnel.md). `start`/`stop` answer through `tunnel`.
+      case 'tunnel-status':
+        await this.tunnel.status();
+        return true;
+      case 'tunnel-start':
+        await this.tunnel.start();
+        return true;
+      case 'tunnel-stop':
+        await this.tunnel.stop();
+        return true;
       default:
         return false;
     }
@@ -1835,6 +1906,8 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 
   dispose(): void {
     this.eventAbort?.abort();
+    // ADDED (tunnel): closing the view must not leave an internet-facing tunnel behind; stop it.
+    void this.tunnel.dispose().then(() => this.tunnel.stop()).catch(() => undefined);
     for (const subscription of this.subscriptions) {
       subscription.dispose();
     }

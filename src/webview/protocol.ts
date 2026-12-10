@@ -369,6 +369,31 @@ export type HostToWebview =
         compacted?: boolean;
         compactionCount?: number;
       };
+    }
+  /**
+   * ADDED (tunnel, docs/tunnel.md): "Connect your phone" — the OpenTunnel remote-access state of the
+   * server this extension talks to, plus a pairing QR code generated in the host.
+   *
+   * `qrPayload` is the JSON the code encodes, byte for byte what OpenCode Desktop encodes:
+   * `{"code":"<one-time pairing code>","urls":["https://<route>.<host>"]}`. Nothing in it is a secret: the
+   * code expires after 5 minutes, works once, and the address still requires the server password, which
+   * only the phone receives when it redeems the code.
+   *
+   * `qrSvg` is a self-contained `<svg>` made of `<rect>` and `<path>` only (no script, style or handler), as
+   * the webview's sanitiser expects. Sent after `ready` and on every change of state.
+   */
+  | {
+      type: 'tunnel';
+      status: 'off' | 'starting' | 'on' | 'error';
+      /** The remote HTTPS origin (`https://<route>.<tunnel-host>`), no trailing slash. */
+      url?: string;
+      qrSvg?: string;
+      qrPayload?: string;
+      /** Epoch ms at which the pairing code expires (5 minutes after it was minted). */
+      expiresAt?: number;
+      message?: string;
+      /** Currently always empty — neither OpenTunnel nor the server reports connected devices. */
+      devices?: Array<{ name: string; connectedAt: number }>;
     };
 
 export type WebviewToHost =
@@ -523,7 +548,13 @@ export type WebviewToHostParity =
       baseURL: string;
       apiKey?: string;
       models: Array<{ id: string; name: string }>;
-    };
+    }
+  /** ADDED (tunnel): answer with the current `tunnel` state (and adopt a tunnel turned on elsewhere). */
+  | { type: 'tunnel-status' }
+  /** ADDED (tunnel): enable remote access for the server, then send `tunnel` with a pairing QR code. */
+  | { type: 'tunnel-start' }
+  /** ADDED (tunnel): turn remote access off again if this extension turned it on; send `tunnel` `off`. */
+  | { type: 'tunnel-stop' };
 
 /** A form answer value, accepted by the connect endpoints. */
 export type FormFieldValue = string | number | boolean | string[];

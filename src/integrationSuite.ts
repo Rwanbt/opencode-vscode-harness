@@ -114,6 +114,16 @@ interface ViewContribution {
   type: string;
 }
 
+/** The read-only tunnel probe behind `opencode._test.tunnel`. */
+export interface TunnelProbe {
+  status: string;
+  url?: string;
+  qrPayload?: string;
+  qrSvgLength?: number;
+  expiresAt?: number;
+  message?: string;
+}
+
 /**
  * Runs every check. Never throws: a failing check is recorded and the rest
  * still run, so one report shows the whole picture.
@@ -405,6 +415,37 @@ export async function runSuite(extensionId = EXTENSION_ID, hooks: SuiteHooks = {
       }
     },
     'model',
+  );
+
+  // ADDED (tunnel): "Connect your phone" — the state behind the phone button. Read-only on purpose: the
+  // suite never turns remote access on (that would expose the developer's machine to the internet), it
+  // checks the wire shape the webview consumes and that nothing secret is in it.
+  await check(
+    'tunnel: phone-access state and pairing payload shape',
+    async (logs) => {
+      const state = await vscode.commands.executeCommand<TunnelProbe | undefined>('opencode._test.tunnel');
+      if (!state) {
+        throw new Error('opencode._test.tunnel did not answer');
+      }
+      logs.push(`status=${state.status} url=${state.url ?? '-'} qr=${state.qrSvgLength ?? 0} chars${state.message ? ` message=${JSON.stringify(state.message)}` : ''}`);
+      if (!['off', 'starting', 'on', 'error'].includes(state.status)) {
+        throw new Error(`unexpected tunnel status ${state.status}`);
+      }
+      if (state.qrPayload !== undefined) {
+        const payload: unknown = JSON.parse(state.qrPayload);
+        const record = payload as { code?: unknown; urls?: unknown };
+        if (typeof record.code !== 'string' || record.code === '' || !Array.isArray(record.urls)) {
+          throw new Error(`pairing payload is not {"code","urls"}: ${state.qrPayload.slice(0, 80)}`);
+        }
+        if (JSON.stringify(record).includes('password')) {
+          throw new Error('the pairing payload must not carry the server password');
+        }
+        if (state.status === 'on' && (!state.url || (state.qrSvgLength ?? 0) < 200)) {
+          throw new Error(`a tunnel that is on must carry its URL and a QR code (url=${String(state.url)}, qr=${String(state.qrSvgLength)})`);
+        }
+      }
+    },
+    'host',
   );
 
   const report: SuiteReport = {

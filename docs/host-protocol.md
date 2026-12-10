@@ -221,3 +221,30 @@ Verified live against the desktop server: activating `OpenCode 2` flips `active`
 
 Unit coverage: `src/core/quota/accounts.test.ts` (card-per-credential mapping, labels/ids, meter follows the
 active credential, switch, legacy fallback, error handling, `usage/limits` on the active card).
+
+---
+
+## 11. Connect your phone (tunnel, added)
+
+`tunnel-status` / `tunnel-start` / `tunnel-stop` (webview → host) and `tunnel` (host → webview) reproduce
+OpenCode Desktop's *Pair a device* dialog: the server's OpenTunnel remote-access address, a one-time pairing
+code, and a locally generated QR code. Full mechanics, findings and live evidence: **[tunnel.md](tunnel.md)**.
+
+```ts
+// webview → host
+| { type: 'tunnel-status' }      // current state (adopts a tunnel the desktop already turned on)
+| { type: 'tunnel-start' }       // enable remote access if needed, wait for the tunnel, mint a code
+| { type: 'tunnel-stop' }        // turn remote access off if this view turned it on
+// host → webview
+| { type: 'tunnel'; status: 'off' | 'starting' | 'on' | 'error'; url?: string; qrSvg?: string;
+    qrPayload?: string; expiresAt?: number; message?: string; devices?: Array<{ name: string; connectedAt: number }> }
+```
+
+| Message | Trigger |
+| --- | --- |
+| `tunnel` | after `ready` (read-only `GET /api/info`), `tunnel-start`, `tunnel-stop`, and every automatic pairing-code refresh (5-min codes, refreshed 20 s early) |
+
+`qrPayload` is Desktop's own payload, `{"code","urls":["https://<route>.<tunnel-host>"]}`; `qrSvg` contains
+`<svg>`, `<rect>` and `<path>` only. `devices` is always empty: OpenTunnel reports no connected peers. No
+secret crosses this boundary — the pairing code is single-use and expires, and the server password is only
+handed to the device that redeems it.

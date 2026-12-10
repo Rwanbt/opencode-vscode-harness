@@ -75,6 +75,8 @@ const testConfig = {
     'src/core/accounts/opencodeAuth.test.ts',
     'src/core/accounts/oauth.test.ts',
     'src/core/accounts/manager.test.ts',
+    // Connect your phone: OpenTunnel remote access + pairing QR code (docs/tunnel.md).
+    'src/core/tunnel.test.ts',
   ],
   bundle: true,
   format: 'cjs',
