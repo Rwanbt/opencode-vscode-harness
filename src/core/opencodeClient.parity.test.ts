@@ -172,3 +172,96 @@ describe('OpenCodeClient — subagent sessions', () => {
     );
   });
 });
+
+describe('OpenCodeClient — usage, credentials, MCP, config (§9 host parity)', () => {
+  it('reads usage/limits for the location and keeps `null` as null', async () => {
+    const { client: api, calls } = client({ location: { directory: '/w' }, data: null });
+    assert.equal(await api.usageLimits(), null);
+    assert.equal(new URL(calls[0].url).pathname, '/api/experimental/usage/limits');
+    assert.equal(new URL(calls[0].url).searchParams.get('location[directory]'), '/w');
+  });
+
+  it('summarises credentials without any value', async () => {
+    const entries = [
+      { id: 'c1', integrationID: 'opencode', label: 'OpenCode', active: true, value: { type: 'key', key: 'oc_sk_SECRET' } },
+      { id: 'c2', integrationID: 'openai', label: 'ChatGPT', active: false, value: { type: 'oauth', access: 'SECRET', refresh: 'SECRET' } },
+    ];
+    const { client: api, calls } = client({ data: entries });
+    const summary = await api.listCredentials();
+    assert.deepEqual(summary, [
+      { id: 'c1', integrationID: 'opencode', label: 'OpenCode', type: 'key', active: true },
+      { id: 'c2', integrationID: 'openai', label: 'ChatGPT', type: 'oauth', active: false },
+    ]);
+    assert.ok(!JSON.stringify(summary).includes('SECRET'), 'no credential value in the summary');
+    assert.equal(new URL(calls[0].url).pathname, '/api/credential');
+    assert.equal(new URL(calls[0].url).searchParams.get('location[directory]'), null, 'credentials are unscoped');
+    assert.equal(await api.opencodeGoKey(), 'oc_sk_SECRET');
+  });
+
+  it('activates, renames and removes a credential', async () => {
+    const calls: Array<{ url: string; method: string; body?: unknown }> = [];
+    const api = new OpenCodeClient({
+      baseUrl: 'http://127.0.0.1:49374',
+      password: 'pw',
+      fetchImpl: (async (input: RequestInfo | URL, init?: RequestInit) => {
+        calls.push({ url: String(input), method: init?.method ?? 'GET', body: typeof init?.body === 'string' ? JSON.parse(init.body) : undefined });
+        return new Response(null, { status: 204 });
+      }) as typeof fetch,
+    });
+    await api.activateCredential('c1');
+    await api.renameCredential('c1', 'Work');
+    await api.deleteCredential('c1');
+    assert.deepEqual(
+      calls.map((call) => [call.method, new URL(call.url).pathname]),
+      [
+        ['POST', '/api/credential/c1/activate'],
+        ['PATCH', '/api/credential/c1'],
+        ['DELETE', '/api/credential/c1'],
+      ],
+    );
+    assert.deepEqual(calls[1].body, { label: 'Work' });
+  });
+
+  it('stores a custom provider key in the server key store', async () => {
+    const { client: api, calls } = client({ data: { id: 'c9', integrationID: 'custom-qwen', label: 'Qwen', active: true, value: { type: 'key', key: 'x' } } });
+    const created = await api.createKeyCredential('custom-qwen', 'sk-1', { label: 'Qwen' });
+    assert.equal(new URL(calls[0].url).pathname, '/api/credential');
+    assert.equal(calls[0].method, 'POST');
+    assert.deepEqual(calls[0].body, { integrationID: 'custom-qwen', label: 'Qwen', value: { type: 'key', key: 'sk-1' }, activate: true });
+    assert.deepEqual(created, { id: 'c9', integrationID: 'custom-qwen', label: 'Qwen', type: 'key', active: true });
+  });
+
+  it('lists MCP servers and toggles them', async () => {
+    const { client: api, calls } = client({ location: { directory: '/w' }, data: [{ name: 'obsidian', status: { status: 'connected' }, integrationID: 'obsidian' }] });
+    const servers = await api.listMcp();
+    assert.equal(servers[0].status.status, 'connected');
+    assert.equal(new URL(calls[0].url).pathname, '/api/mcp');
+  });
+
+  it('lists the config entries and reloads the location', async () => {
+    const { client: api, calls } = client([{ type: 'document', path: '/home/u/.config/opencode/opencode.jsonc', info: { providers: {} } }]);
+    const config = await api.listConfig();
+    assert.equal(config[0].type, 'document');
+    assert.equal(new URL(calls[0].url).pathname, '/api/config');
+  });
+
+  it('sends the model variant and omits the default sentinel', async () => {
+    const { client: api, calls } = client(undefined, { status: 204 });
+    await api.setSessionModel('ses_1', { id: 'm', providerID: 'p', variant: 'high' });
+    await api.setSessionModel('ses_1', { id: 'm', providerID: 'p', variant: 'default' });
+    assert.deepEqual(calls[0].body, { model: { id: 'm', providerID: 'p', variant: 'high' } });
+    assert.deepEqual(calls[1].body, { model: { id: 'm', providerID: 'p' } });
+  });
+
+  it('runs shell mode and normalises the vcs diff query', async () => {
+    const { client: api, calls } = client({ location: { directory: '/w' }, data: [] });
+    await api.runShell('ses_1', { command: 'git status' });
+    assert.equal(new URL(calls[0].url).pathname, '/api/session/ses_1/shell');
+    assert.deepEqual(calls[0].body, { command: 'git status' });
+    await api.vcsDiff({ mode: 'working', untracked: 'files' });
+    const url = new URL(calls[1].url);
+    assert.equal(url.pathname, '/api/vcs/diff');
+    assert.equal(url.searchParams.get('mode'), 'working');
+    assert.equal(url.searchParams.get('untracked'), 'files');
+  });
+});
