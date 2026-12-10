@@ -21,6 +21,9 @@ export interface StateDTO {
   messages: MessageViewDTO[];
   status: 'idle' | 'running';
   activeMessageID?: string;
+  /** Tokens currently occupying the context window (last assistant message input+output+cache). */
+  usage?: { tokens: number; limit?: number; cost?: number };
+  title?: string;
 }
 
 export interface SessionSummary {
@@ -33,6 +36,8 @@ export interface ModelOption {
   providerID: string;
   modelID: string;
   name: string;
+  providerName?: string;
+  contextLimit?: number;
 }
 
 export interface AgentOption {

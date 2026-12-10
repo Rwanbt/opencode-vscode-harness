@@ -2,11 +2,41 @@ import { renderMarkdown } from '../core/markdown';
 import type { AgentOption, HostToWebview, MessageViewDTO, ModelOption, SessionSummary, StateDTO, WebviewToHost } from './protocol';
 
 const vscode = window.acquireVsCodeApi?.();
+const post = (message: WebviewToHost): void => vscode?.postMessage(message);
 
-const post = (message: WebviewToHost): void => {
-  vscode?.postMessage(message);
+/* ---------------- icons (lucide-style, 16px, currentColor) ---------------- */
+const svg = (body: string): string =>
+  `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">${body}</svg>`;
+const ICONS: Record<string, string> = {
+  chevron: svg('<path d="m6 9 6 6 6-6"/>'),
+  plus: svg('<path d="M12 5v14M5 12h14"/>'),
+  at: svg('<circle cx="12" cy="12" r="4"/><path d="M16 8v5a3 3 0 0 0 6 0v-1a10 10 0 1 0-4 8"/>'),
+  'arrow-up': svg('<path d="m5 12 7-7 7 7M12 19V5"/>'),
+  stop: '<svg viewBox="0 0 24 24"><rect x="7" y="7" width="10" height="10" rx="2" fill="currentColor"/></svg>',
+  check: svg('<path d="M20 6 9 17l-5-5"/>'),
+  x: svg('<path d="M18 6 6 18M6 6l12 12"/>'),
+  search: svg('<circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/>'),
+  terminal: svg('<path d="m4 17 6-6-6-6M12 19h8"/>'),
+  file: svg('<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/>'),
+  edit: svg('<path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/>'),
+  globe: svg('<circle cx="12" cy="12" r="10"/><path d="M2 12h20M12 2a15 15 0 0 1 0 20 15 15 0 0 1 0-20"/>'),
+  list: svg('<path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/>'),
+  bot: svg('<rect x="3" y="8" width="18" height="12" rx="3"/><path d="M12 8V4M8 14h.01M16 14h.01"/>'),
+  tool: svg('<path d="M14.7 6.3a4 4 0 0 0-5.4 5.4L3 18l3 3 6.3-6.3a4 4 0 0 0 5.4-5.4l-2.5 2.5-2.4-.6-.6-2.4z"/>'),
+  alert: svg('<circle cx="12" cy="12" r="10"/><path d="M12 8v4M12 16h.01"/>'),
+  logo: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="4" y="3" width="16" height="18" rx="2"/><rect x="8" y="7" width="8" height="10" rx="1" fill="currentColor" opacity=".35"/></svg>',
+};
+const icon = (name: string): string => ICONS[name] ?? ICONS.tool;
+const hydrateIcons = (root: ParentNode = document): void => {
+  root.querySelectorAll<HTMLElement>('[data-icon]').forEach((el) => {
+    if (!el.dataset.hydrated) {
+      el.insertAdjacentHTML('beforeend', icon(el.dataset.icon ?? ''));
+      el.dataset.hydrated = '1';
+    }
+  });
 };
 
+/* ---------------- state ---------------- */
 interface ViewModel {
   state: StateDTO;
   sessions: SessionSummary[];
@@ -19,328 +49,338 @@ interface ViewModel {
   connection: { status: string; detail?: string };
   server?: { origin?: string; baseUrl?: string; version?: string };
 }
-
-const view: ViewModel = {
-  state: { messages: [], status: 'idle' },
-  sessions: [],
-  models: [],
-  agents: [],
-  context: [],
-  connection: { status: 'connecting' },
-};
+const view: ViewModel = { state: { messages: [], status: 'idle' }, sessions: [], models: [], agents: [], context: [], connection: { status: 'connecting' } };
+const openTools = new Set<string>();
 
 const $ = <T extends HTMLElement>(id: string): T => {
-  const element = document.getElementById(id);
-  if (!element) {
-    throw new Error(`Missing element #${id}`);
-  }
-  return element as T;
+  const el = document.getElementById(id);
+  if (!el) throw new Error(`Missing element #${id}`);
+  return el as T;
 };
-
-const messagesEl = $<HTMLElement>('messages');
-const sessionSelect = $<HTMLSelectElement>('session-select');
-const modelSelect = $<HTMLSelectElement>('model-select');
-const agentSelect = $<HTMLSelectElement>('agent-select');
+const messagesEl = $('messages');
 const input = $<HTMLTextAreaElement>('input');
 const sendButton = $<HTMLButtonElement>('send');
-const abortButton = $<HTMLButtonElement>('abort');
-const statusEl = $<HTMLElement>('status');
-const chipsEl = $<HTMLElement>('context-chips');
+const statusEl = $('status');
+const chipsEl = $('context-chips');
+const popover = $('popover');
+const ring = $('context-ring');
+const sessionTitle = $('session-title');
+const agentTrigger = $<HTMLButtonElement>('agent-trigger');
+const modelTrigger = $<HTMLButtonElement>('model-trigger');
+const sessionTrigger = $<HTMLButtonElement>('session-trigger');
 
-/** Tracks whether the user is near the bottom so streaming does not steal scroll. */
 let stickToBottom = true;
-
 messagesEl.addEventListener('scroll', () => {
-  const distance = messagesEl.scrollHeight - messagesEl.scrollTop - messagesEl.clientHeight;
-  stickToBottom = distance < 48;
+  stickToBottom = messagesEl.scrollHeight - messagesEl.scrollTop - messagesEl.clientHeight < 48;
 });
 
-function describeToolInput(tool: MessageViewDTO['tools'][number]): string {
-  const input = tool.input ?? {};
-  const candidate = [input.command, input.path, input.filePath, input.pattern, input.query, input.description, input.url].find((value) => typeof value === 'string' && value !== '');
-  return typeof candidate === 'string' ? candidate : '';
+const el = (tag: string, cls?: string, text?: string): HTMLElement => {
+  const e = document.createElement(tag);
+  if (cls) e.className = cls;
+  if (text !== undefined) e.textContent = text;
+  return e;
+};
+const fmt = (n: number): string => (n >= 1_000_000 ? `${(n / 1_000_000).toFixed(1)}M` : n >= 1000 ? `${(n / 1000).toFixed(1)}K` : String(n));
+
+/* ---------------- tools ---------------- */
+type Tool = MessageViewDTO['tools'][number];
+const TOOL_ICON: Record<string, string> = {
+  bash: 'terminal', read: 'file', write: 'edit', edit: 'edit', patch: 'edit', multiedit: 'edit',
+  webfetch: 'globe', websearch: 'globe', glob: 'search', grep: 'search', list: 'list', todowrite: 'list', todoread: 'list', task: 'bot',
+};
+function toolSubtitle(tool: Tool): string {
+  const i = tool.input ?? {};
+  const v = [i.description, i.command, i.filePath, i.path, i.pattern, i.query, i.url].find((x) => typeof x === 'string' && x !== '');
+  if (typeof v !== 'string') return '';
+  return v.replace(/^.*\/(?=[^/]+\/[^/]+$)/, '');
+}
+function toolRow(tool: Tool): HTMLElement {
+  const d = document.createElement('details');
+  d.className = 'tool';
+  d.dataset.status = tool.status;
+  d.open = openTools.has(tool.id);
+  d.addEventListener('toggle', () => (d.open ? openTools.add(tool.id) : openTools.delete(tool.id)));
+  const s = document.createElement('summary');
+  const ic = el('span', 'tool-ic');
+  ic.innerHTML = icon(tool.status === 'error' ? 'alert' : TOOL_ICON[tool.name.toLowerCase()] ?? 'tool');
+  const state = el('span', 'tool-state');
+  if (tool.status === 'running' || tool.status === 'streaming') state.append(el('span', 'spinner'));
+  s.append(ic, el('span', 'tool-title', tool.name), el('span', 'tool-sub', toolSubtitle(tool)), state);
+  d.append(s);
+  const body = el('div', 'tool-body');
+  if (tool.input && Object.keys(tool.input).length) body.append(el('pre', '', JSON.stringify(tool.input, null, 2)));
+  if (tool.output) body.append(el('pre', '', tool.output.length > 6000 ? `${tool.output.slice(0, 6000)}\n…` : tool.output));
+  if (tool.error) body.append(el('pre', 'err', tool.error));
+  d.append(body);
+  return d;
 }
 
-function toolCard(tool: MessageViewDTO['tools'][number]): HTMLElement {
-  const card = document.createElement('details');
-  card.className = `tool tool-${tool.status}`;
-  const summary = document.createElement('summary');
-  const statusDot = document.createElement('span');
-  statusDot.className = 'tool-status';
-  statusDot.textContent = tool.status === 'completed' ? '✓' : tool.status === 'error' ? '✗' : tool.status === 'running' ? '⟳' : '…';
-  const name = document.createElement('span');
-  name.className = 'tool-name';
-  name.textContent = tool.name;
-  const detail = document.createElement('span');
-  detail.className = 'tool-detail';
-  detail.textContent = describeToolInput(tool);
-  summary.append(statusDot, name, detail);
-  card.append(summary);
-  const body = document.createElement('div');
-  body.className = 'tool-body';
-  if (tool.input && Object.keys(tool.input).length > 0) {
-    const pre = document.createElement('pre');
-    pre.className = 'tool-input';
-    pre.textContent = JSON.stringify(tool.input, null, 2);
-    body.append(pre);
+/* ---------------- messages ---------------- */
+function renderMessage(m: MessageViewDTO): HTMLElement {
+  if (m.role === 'user') {
+    const w = el('div', 'user-message');
+    w.append(el('div', 'user-text', m.text));
+    return w;
   }
-  if (tool.output) {
-    const out = document.createElement('pre');
-    out.className = 'tool-output';
-    out.textContent = tool.output.length > 4000 ? `${tool.output.slice(0, 4000)}\n… (truncated)` : tool.output;
-    body.append(out);
+  const w = el('div', 'assistant');
+  if (m.text) {
+    const md = el('div', 'markdown');
+    md.innerHTML = renderMarkdown(m.text); // renderMarkdown escapes input first
+    w.append(md);
   }
-  if (tool.error) {
-    const error = document.createElement('pre');
-    error.className = 'tool-error';
-    error.textContent = tool.error;
-    body.append(error);
-  }
-  card.append(body);
-  return card;
+  for (const t of m.tools) w.append(toolRow(t));
+  if (m.error) w.append(el('div', 'message-error', m.error));
+  return w;
 }
-
-function renderMessage(message: MessageViewDTO): HTMLElement {
-  const wrapper = document.createElement('article');
-  wrapper.className = `message message-${message.role}${message.streaming ? ' streaming' : ''}`;
-  const role = document.createElement('div');
-  role.className = 'message-role';
-  role.textContent = message.role === 'user' ? 'You' : message.role === 'assistant' ? 'OpenCode' : 'System';
-  wrapper.append(role);
-
-  if (message.role === 'user') {
-    const text = document.createElement('div');
-    text.className = 'message-text plain';
-    text.textContent = message.text;
-    wrapper.append(text);
-  } else if (message.text) {
-    const text = document.createElement('div');
-    text.className = 'message-text markdown';
-    // renderMarkdown escapes all input before emitting a fixed tag set.
-    text.innerHTML = renderMarkdown(message.text);
-    wrapper.append(text);
-  }
-
-  for (const tool of message.tools) {
-    wrapper.append(toolCard(tool));
-  }
-
-  if (message.error) {
-    const error = document.createElement('div');
-    error.className = 'message-error';
-    error.textContent = message.error;
-    wrapper.append(error);
-  }
-  return wrapper;
-}
-
 function renderMessages(): void {
   messagesEl.replaceChildren();
   if (view.state.messages.length === 0) {
-    const empty = document.createElement('div');
-    empty.className = 'empty';
-    empty.innerHTML = '<p>Ask OpenCode to read, edit or explain your code.</p><p class="hint">Use <strong>@</strong> to add the current file or selection as context.</p>';
-    messagesEl.append(empty);
+    const e = el('div', 'empty');
+    const logo = el('div', 'logo');
+    logo.innerHTML = icon('logo');
+    e.append(logo, el('h2', '', 'OpenCode'), el('p', '', 'Ask anything about your code. Press Enter to send, Shift+Enter for a new line.'));
+    messagesEl.append(e);
     return;
   }
-  for (const message of view.state.messages) {
-    messagesEl.append(renderMessage(message));
+  for (const m of view.state.messages) messagesEl.append(renderMessage(m));
+  const last = view.state.messages[view.state.messages.length - 1];
+  if (view.state.status === 'running' && !(last?.role === 'assistant' && last.text && last.streaming)) {
+    const t = el('div', 'thinking');
+    t.append(el('span', 'spinner'), el('span', 'shimmer', 'Thinking'));
+    messagesEl.append(t);
   }
-  if (view.state.status === 'running') {
-    const thinking = document.createElement('div');
-    thinking.className = 'thinking';
-    thinking.textContent = 'OpenCode is working…';
-    messagesEl.append(thinking);
-  }
-  if (stickToBottom) {
-    messagesEl.scrollTop = messagesEl.scrollHeight;
-  }
+  if (stickToBottom) messagesEl.scrollTop = messagesEl.scrollHeight;
 }
 
-function renderSessions(): void {
-  sessionSelect.replaceChildren();
-  if (view.sessions.length === 0) {
-    const option = document.createElement('option');
-    option.textContent = 'No sessions yet';
-    option.value = '';
-    sessionSelect.append(option);
-    return;
-  }
-  for (const session of view.sessions) {
-    const option = document.createElement('option');
-    option.value = session.id;
-    option.textContent = (session.title || session.id).slice(0, 60);
-    option.selected = session.id === view.currentSession;
-    sessionSelect.append(option);
-  }
+/* ---------------- header / context ring ---------------- */
+function currentModelOption(): ModelOption | undefined {
+  return view.models.find((m) => m.providerID === view.currentModel?.providerID && m.modelID === view.currentModel?.modelID);
+}
+function renderHeader(): void {
+  const s = view.sessions.find((x) => x.id === view.currentSession);
+  sessionTitle.textContent = view.state.title || s?.title || 'New session';
+  const usage = view.state.usage;
+  const limit = usage?.limit ?? currentModelOption()?.contextLimit;
+  const tokens = usage?.tokens ?? 0;
+  const pct = limit ? Math.min(1, tokens / limit) : 0;
+  const r = 8, c = 2 * Math.PI * r;
+  ring.dataset.level = pct >= 0.9 ? 'full' : pct >= 0.7 ? 'warn' : 'ok';
+  ring.innerHTML =
+    `<svg viewBox="0 0 20 20"><circle class="bg" cx="10" cy="10" r="${r}" fill="none" stroke-width="2.5"/>` +
+    `<circle class="fg" cx="10" cy="10" r="${r}" fill="none" stroke-width="2.5" stroke-linecap="round" stroke-dasharray="${c}" stroke-dashoffset="${c * (1 - pct)}"/></svg>`;
+  const tip = el('div', 'tip');
+  const row = (k: string, v: string): HTMLElement => {
+    const r2 = el('div', 'tip-row');
+    r2.append(el('span', '', k), el('b', '', v));
+    return r2;
+  };
+  tip.append(row('Context', limit ? `${Math.round(pct * 100)}%` : '—'));
+  const bar = el('div', 'tip-bar');
+  const fill = document.createElement('i');
+  fill.style.width = `${pct * 100}%`;
+  bar.append(fill);
+  tip.append(bar, row('Tokens', limit ? `${fmt(tokens)} / ${fmt(limit)}` : fmt(tokens)));
+  if (usage?.cost !== undefined) tip.append(row('Cost', `$${usage.cost.toFixed(4)}`));
+  ring.append(tip);
+  ring.setAttribute('aria-label', `Context usage ${Math.round(pct * 100)}%`);
 }
 
-function renderCatalog(): void {
-  modelSelect.replaceChildren();
-  for (const model of view.models) {
-    const option = document.createElement('option');
-    option.value = `${model.providerID}/${model.modelID}`;
-    option.textContent = model.name;
-    option.selected = view.currentModel?.providerID === model.providerID && view.currentModel?.modelID === model.modelID;
-    modelSelect.append(option);
-  }
-  if (view.models.length === 0) {
-    const option = document.createElement('option');
-    option.textContent = 'Server default model';
-    option.value = '';
-    modelSelect.append(option);
-  }
-
-  agentSelect.replaceChildren();
-  for (const agent of view.agents) {
-    const option = document.createElement('option');
-    option.value = agent.id;
-    option.textContent = agent.name;
-    option.selected = agent.id === view.currentAgent;
-    agentSelect.append(option);
-  }
+function renderComposer(): void {
+  const busy = view.state.status === 'running';
+  sendButton.dataset.running = String(busy);
+  sendButton.title = busy ? 'Stop' : 'Send (Enter)';
+  sendButton.innerHTML = icon(busy ? 'stop' : 'arrow-up');
+  sendButton.disabled = !busy && input.value.trim() === '';
+  const agent = view.agents.find((a) => a.id === view.currentAgent);
+  $('agent-label').textContent = agent?.name ?? view.currentAgent ?? 'Build';
+  const model = currentModelOption();
+  $('model-label').textContent = model?.name ?? (view.currentModel ? view.currentModel.modelID : 'Default model');
+  statusEl.dataset.status = view.connection.status;
+  statusEl.replaceChildren(el('span', 'dot'));
+  const parts = [view.connection.detail ?? (view.connection.status === 'ready' ? 'Connected' : view.connection.status)];
+  if (view.server?.version) parts.push(`OpenCode v${view.server.version}`);
+  statusEl.append(el('span', '', parts.filter(Boolean).join(' · ')));
 }
 
 function renderChips(): void {
   chipsEl.replaceChildren();
-  for (const file of view.context) {
-    const chip = document.createElement('span');
-    chip.className = 'chip';
-    const label = document.createElement('span');
-    label.textContent = file.name ?? file.uri.split('/').pop() ?? file.uri;
-    const remove = document.createElement('button');
-    remove.className = 'chip-remove';
-    remove.textContent = '×';
-    remove.title = 'Remove context';
-    remove.addEventListener('click', () => post({ type: 'clear-context' }));
-    chip.append(label, remove);
+  for (const f of view.context) {
+    const chip = el('span', 'chip');
+    const b = document.createElement('button');
+    b.title = 'Remove';
+    b.innerHTML = icon('x');
+    b.addEventListener('click', () => post({ type: 'clear-context' }));
+    chip.append(el('span', '', f.name ?? f.uri.split('/').pop() ?? f.uri), b);
     chipsEl.append(chip);
   }
 }
 
-function renderStatus(): void {
-  const busy = view.state.status === 'running';
-  abortButton.disabled = !busy;
-  sendButton.disabled = busy;
-  sendButton.textContent = busy ? 'Working…' : 'Send';
-  statusEl.className = `status status-${view.connection.status}`;
-  const parts = [view.connection.detail ?? view.connection.status];
-  if (view.server?.origin) {
-    parts.push(`${view.server.origin}${view.server.version ? ` v${view.server.version}` : ''}`);
-  }
-  statusEl.textContent = parts.filter(Boolean).join(' · ');
-  messagesEl.querySelector('.thinking')?.scrollIntoView({ block: 'end' });
+/* ---------------- floating panels ---------------- */
+interface PopItem { id: string; name: string; meta?: string; group?: string; selected?: boolean; onPick: () => void }
+let popOwner: HTMLElement | undefined;
+function closePopover(): void {
+  popover.hidden = true;
+  popOwner?.setAttribute('aria-expanded', 'false');
+  popOwner = undefined;
 }
-
-function renderAll(): void {
-  renderSessions();
-  renderCatalog();
-  renderChips();
-  renderMessages();
-  renderStatus();
+function openPopover(owner: HTMLElement, items: PopItem[], opts: { search?: boolean; placeholder?: string; above?: boolean }): void {
+  if (popOwner === owner) return closePopover();
+  closePopover();
+  popOwner = owner;
+  owner.setAttribute('aria-expanded', 'true');
+  popover.replaceChildren();
+  let query = '';
+  let active = Math.max(0, items.findIndex((i) => i.selected));
+  const list = el('div', 'pop-list');
+  let filtered = items;
+  const draw = (): void => {
+    filtered = items.filter((i) => !query || `${i.name} ${i.group ?? ''} ${i.id}`.toLowerCase().includes(query));
+    active = Math.min(active, Math.max(0, filtered.length - 1));
+    list.replaceChildren();
+    if (!filtered.length) list.append(el('div', 'pop-empty', 'No results'));
+    let group: string | undefined;
+    filtered.forEach((it, idx) => {
+      if (it.group && it.group !== group) list.append(el('div', 'pop-group', (group = it.group)));
+      const b = el('button', 'pop-item');
+      b.dataset.selected = String(!!it.selected);
+      b.dataset.active = String(idx === active);
+      const ck = el('span', 'check');
+      if (it.selected) ck.innerHTML = icon('check');
+      b.append(ck, el('span', 'name', it.name));
+      if (it.meta) b.append(el('span', 'meta', it.meta));
+      b.addEventListener('click', () => { it.onPick(); closePopover(); });
+      list.append(b);
+    });
+    list.querySelector('[data-active=true]')?.scrollIntoView({ block: 'nearest' });
+  };
+  if (opts.search) {
+    const s = el('div', 'pop-search');
+    s.innerHTML = icon('search');
+    const q = document.createElement('input');
+    q.placeholder = opts.placeholder ?? 'Search';
+    q.addEventListener('input', () => { query = q.value.toLowerCase(); active = 0; draw(); });
+    q.addEventListener('keydown', (e) => {
+      if (e.key === 'ArrowDown') { active = Math.min(filtered.length - 1, active + 1); draw(); e.preventDefault(); }
+      else if (e.key === 'ArrowUp') { active = Math.max(0, active - 1); draw(); e.preventDefault(); }
+      else if (e.key === 'Enter') { filtered[active]?.onPick(); closePopover(); e.preventDefault(); }
+      else if (e.key === 'Escape') { closePopover(); input.focus(); }
+    });
+    s.append(q);
+    popover.append(s);
+    setTimeout(() => q.focus(), 0);
+  }
+  popover.append(list);
+  draw();
+  popover.hidden = false;
+  const app = $('app').getBoundingClientRect();
+  const r = owner.getBoundingClientRect();
+  const width = Math.min(Math.max(240, r.width), app.width - 16);
+  popover.style.width = `${width}px`;
+  popover.style.left = `${Math.max(8, Math.min(r.left, app.width - width - 8))}px`;
+  if (opts.above) { popover.style.top = ''; popover.style.bottom = `${app.height - r.top + 6}px`; }
+  else { popover.style.bottom = ''; popover.style.top = `${r.bottom + 6}px`; }
 }
+document.addEventListener('mousedown', (e) => {
+  const t = e.target as Node;
+  if (!popover.hidden && !popover.contains(t) && !popOwner?.contains(t)) closePopover();
+});
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !popover.hidden) closePopover(); });
 
-sendButton.addEventListener('click', () => {
-  const text = input.value;
-  if (text.trim() === '') {
-    return;
-  }
-  post({ type: 'send', text });
-  input.value = '';
-  autoResize();
+modelTrigger.addEventListener('click', () => {
+  const items: PopItem[] = view.models.map((m) => ({
+    id: `${m.providerID}/${m.modelID}`, name: m.name, group: m.providerName ?? m.providerID,
+    meta: m.contextLimit ? fmt(m.contextLimit) : undefined,
+    selected: m.providerID === view.currentModel?.providerID && m.modelID === view.currentModel?.modelID,
+    onPick: () => { view.currentModel = { providerID: m.providerID, modelID: m.modelID }; post({ type: 'select-model', providerID: m.providerID, modelID: m.modelID }); renderComposer(); renderHeader(); },
+  }));
+  openPopover(modelTrigger, items, { search: true, placeholder: 'Search models', above: true });
+});
+agentTrigger.addEventListener('click', () => {
+  openPopover(agentTrigger, view.agents.map((a) => ({
+    id: a.id, name: a.name, selected: a.id === view.currentAgent,
+    onPick: () => { view.currentAgent = a.id; post({ type: 'select-agent', agent: a.id }); renderComposer(); },
+  })), { above: true });
+});
+sessionTrigger.addEventListener('click', () => {
+  const items: PopItem[] = [
+    { id: '__new', name: '+ New session', onPick: () => post({ type: 'new-session' }) },
+    ...view.sessions.map((s) => ({
+      id: s.id, name: s.title || s.id, selected: s.id === view.currentSession,
+      meta: s.updated ? new Date(s.updated).toLocaleDateString(undefined, { month: 'short', day: 'numeric' }) : undefined,
+      onPick: () => { view.currentSession = s.id; post({ type: 'select-session', sessionID: s.id }); },
+    })),
+  ];
+  openPopover(sessionTrigger, items, { search: true, placeholder: 'Search sessions' });
 });
 
-abortButton.addEventListener('click', () => post({ type: 'abort' }));
-$<HTMLButtonElement>('new-session').addEventListener('click', () => post({ type: 'new-session' }));
-$<HTMLButtonElement>('add-context').addEventListener('click', () => post({ type: 'add-context' }));
-
-sessionSelect.addEventListener('change', () => {
-  if (sessionSelect.value) {
-    view.currentSession = sessionSelect.value;
-    post({ type: 'select-session', sessionID: sessionSelect.value });
-  }
-});
-
-modelSelect.addEventListener('change', () => {
-  const [providerID, modelID] = modelSelect.value.split('/');
-  if (providerID && modelID) {
-    view.currentModel = { providerID, modelID };
-    post({ type: 'select-model', providerID, modelID });
-  }
-});
-
-agentSelect.addEventListener('change', () => {
-  view.currentAgent = agentSelect.value;
-  post({ type: 'select-agent', agent: agentSelect.value });
-});
-
+/* ---------------- input ---------------- */
 function autoResize(): void {
   input.style.height = 'auto';
-  input.style.height = `${Math.min(input.scrollHeight, 220)}px`;
+  input.style.height = `${Math.min(input.scrollHeight, 240)}px`;
+  sendButton.disabled = view.state.status !== 'running' && input.value.trim() === '';
 }
-
-input.addEventListener('input', autoResize);
-input.addEventListener('keydown', (event) => {
-  if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
-    event.preventDefault();
-    sendButton.click();
+function submit(): void {
+  if (view.state.status === 'running') return post({ type: 'abort' });
+  const text = input.value;
+  if (!text.trim()) return;
+  post({ type: 'send', text });
+  input.value = '';
+  stickToBottom = true;
+  autoResize();
+}
+sendButton.addEventListener('click', submit);
+input.addEventListener('input', () => {
+  autoResize();
+  if (input.value.endsWith('@') && (input.value.length === 1 || /\s@$/.test(input.value))) {
+    input.value = input.value.slice(0, -1);
+    post({ type: 'add-context' });
   }
 });
-
-// Delegate link clicks so they open in the real browser through the host.
-messagesEl.addEventListener('click', (event) => {
-  const target = event.target as HTMLElement | null;
-  const anchor = target?.closest('a');
-  if (!anchor) {
-    return;
-  }
-  event.preventDefault();
-  const href = anchor.getAttribute('href') ?? '';
-  if (/^https?:\/\//i.test(href)) {
-    post({ type: 'open-external', url: href });
-  }
+input.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); submit(); }
+});
+$('add-context').addEventListener('click', () => post({ type: 'add-context' }));
+$('new-session').addEventListener('click', () => post({ type: 'new-session' }));
+messagesEl.addEventListener('click', (e) => {
+  const a = (e.target as HTMLElement | null)?.closest('a');
+  if (!a) return;
+  e.preventDefault();
+  const href = a.getAttribute('href') ?? '';
+  if (/^https?:\/\//i.test(href)) post({ type: 'open-external', url: href });
 });
 
+/* ---------------- host messages ---------------- */
 window.addEventListener('message', (event: MessageEvent<HostToWebview>) => {
-  const message = event.data;
-  switch (message.type) {
+  const m = event.data;
+  switch (m.type) {
     case 'state':
-      view.state = message.state;
-      view.currentSession = message.sessionID;
-      renderMessages();
-      renderStatus();
+      if (m.sessionID !== view.currentSession) openTools.clear();
+      view.state = m.state;
+      view.currentSession = m.sessionID;
+      renderMessages(); renderHeader(); renderComposer();
       return;
     case 'sessions':
-      view.sessions = message.sessions;
-      view.currentSession = message.current ?? view.currentSession;
-      renderSessions();
+      view.sessions = m.sessions;
+      view.currentSession = m.current ?? view.currentSession;
+      renderHeader();
       return;
     case 'catalog':
-      view.models = message.models;
-      view.agents = message.agents;
-      view.currentModel = message.currentModel;
-      view.currentAgent = message.currentAgent;
-      view.server = message.server;
-      renderCatalog();
-      renderStatus();
+      view.models = m.models; view.agents = m.agents;
+      view.currentModel = m.currentModel; view.currentAgent = m.currentAgent; view.server = m.server;
+      renderHeader(); renderComposer();
       return;
     case 'context-pending':
-      view.context = message.files;
-      renderChips();
+      view.context = m.files; renderChips();
       return;
     case 'connection':
-      view.connection = { status: message.status, detail: message.detail };
-      renderStatus();
+      view.connection = { status: m.status, detail: m.detail }; renderComposer();
       return;
     case 'error':
-      view.connection = { status: 'error', detail: message.message };
-      renderStatus();
-      return;
-    default:
+      view.connection = { status: 'error', detail: m.message }; renderComposer();
       return;
   }
 });
 
-autoResize();
-renderAll();
+hydrateIcons();
+renderMessages(); renderHeader(); renderComposer(); renderChips(); autoResize();
 post({ type: 'ready' });
