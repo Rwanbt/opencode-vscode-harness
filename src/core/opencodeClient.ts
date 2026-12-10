@@ -1,10 +1,19 @@
 import {
   AgentInfo,
+  AttemptStatus,
+  CommandAttemptStatus,
+  CommandBody,
+  CommandInfo,
   Envelope,
+  FileEntry,
+  IntegrationInfo,
   MessagesEnvelope,
   ModelInfo,
+  OAuthAttempt,
   PermissionDecision,
+  PermissionRequest,
   PromptBody,
+  ProviderInfo,
   SessionInfo,
   SessionsEnvelope,
   ServerEvent,
@@ -24,6 +33,9 @@ export interface ClientOptions {
   directory?: string;
   fetchImpl?: typeof fetch;
 }
+
+/** A `Form.Answer` value: string, number, boolean or a string list. */
+export type FormValue = string | number | boolean | string[];
 
 export class OpenCodeError extends Error {
   constructor(
@@ -69,23 +81,32 @@ export class OpenCodeClient {
     return { authorization: `Basic ${token}` };
   }
 
-  private url(path: string, directory?: string | null): string {
+  private url(path: string, directory?: string | null, query?: Record<string, string | undefined>): string {
     const target = new URL(`${this.baseUrl}${path}`);
     const dir = directory === null ? undefined : directory ?? this.defaultDirectory;
     if (dir) {
       target.searchParams.set('location[directory]', dir);
     }
+    for (const [key, value] of Object.entries(query ?? {})) {
+      if (value !== undefined && value !== '') {
+        target.searchParams.set(key, value);
+      }
+    }
     return target.toString();
   }
 
-  async request<T>(method: 'GET' | 'POST' | 'PATCH' | 'DELETE', path: string, options: { body?: unknown; directory?: string | null; signal?: AbortSignal; accept?: string } = {}): Promise<T> {
+  async request<T>(
+    method: 'GET' | 'POST' | 'PATCH' | 'DELETE',
+    path: string,
+    options: { body?: unknown; directory?: string | null; signal?: AbortSignal; accept?: string; query?: Record<string, string | undefined> } = {},
+  ): Promise<T> {
     const headers: Record<string, string> = { ...this.authHeaders(), accept: options.accept ?? 'application/json' };
     let payload: string | undefined;
     if (options.body !== undefined) {
       headers['content-type'] = 'application/json';
       payload = JSON.stringify(options.body);
     }
-    const response = await this.fetchImpl(this.url(path, options.directory), {
+    const response = await this.fetchImpl(this.url(path, options.directory, options.query), {
       method,
       headers,
       body: payload,
@@ -187,6 +208,141 @@ export class OpenCodeClient {
   async listAgents(): Promise<AgentInfo[]> {
     const payload = await this.request<Envelope<AgentInfo[]>>('GET', '/api/agent');
     return payload?.data ?? [];
+  }
+
+  /**
+   * Sends a slash command. The server answers `204` immediately and runs the
+   * command as an ordinary turn, so the transcript streams over `/api/event`
+   * exactly like a prompt.
+   */
+  async command(sessionID: string, body: CommandBody): Promise<void> {
+    await this.request<void>('POST', `/api/session/${encodeURIComponent(sessionID)}/command`, { body });
+  }
+
+  // ---------------------------------------------------------------------------
+  // Providers & integrations (the "Connect provider" dialog of the desktop app)
+
+  /** `GET /api/provider`: configured providers for the location. */
+  async listProviders(): Promise<ProviderInfo[]> {
+    const payload = await this.request<Envelope<ProviderInfo[]>>('GET', '/api/provider');
+    return payload?.data ?? [];
+  }
+
+  /**
+   * `GET /api/integration`: every integration the server knows (hundreds), with
+   * the methods it supports and the connections already stored.
+   */
+  async listIntegrations(): Promise<IntegrationInfo[]> {
+    const payload = await this.request<Envelope<IntegrationInfo[]>>('GET', '/api/integration');
+    return payload?.data ?? [];
+  }
+
+  async getIntegration(integrationID: string): Promise<IntegrationInfo> {
+    const payload = await this.request<Envelope<IntegrationInfo>>('GET', `/api/integration/${encodeURIComponent(integrationID)}`);
+    return payload.data;
+  }
+
+  /** `POST …/connect/key`: stores an API key form answer. */
+  async connectKey(integrationID: string, body: { key: string; answer?: Record<string, FormValue> | null; label?: string | null }): Promise<void> {
+    await this.request<unknown>('POST', `/api/integration/${encodeURIComponent(integrationID)}/connect/key`, {
+      body: { key: body.key, answer: body.answer ?? null, label: body.label ?? null },
+    });
+  }
+
+  /**
+   * `POST …/connect/oauth`: opens a browser OAuth device/PKCE flow. The
+   * response carries the URL to open and whether the user must paste a code.
+   */
+  async startOauth(integrationID: string, body: { methodID: string; answer?: Record<string, FormValue> | null; label?: string | null }): Promise<OAuthAttempt> {
+    const payload = await this.request<Envelope<OAuthAttempt>>('POST', `/api/integration/${encodeURIComponent(integrationID)}/connect/oauth`, {
+      body: { methodID: body.methodID, answer: body.answer ?? null, label: body.label ?? null },
+    });
+    return payload.data;
+  }
+
+  /** `GET …/connect/oauth/:attemptID`: poll the attempt. */
+  async oauthStatus(integrationID: string, attemptID: string): Promise<AttemptStatus> {
+    const payload = await this.request<Envelope<AttemptStatus>>(
+      'GET',
+      `/api/integration/${encodeURIComponent(integrationID)}/connect/oauth/${encodeURIComponent(attemptID)}`,
+    );
+    return payload.data;
+  }
+
+  /** `POST …/connect/oauth/:attemptID/complete`: hand the pasted code back. */
+  async completeOauth(integrationID: string, attemptID: string, code?: string): Promise<void> {
+    await this.request<unknown>('POST', `/api/integration/${encodeURIComponent(integrationID)}/connect/oauth/${encodeURIComponent(attemptID)}/complete`, {
+      body: { code: code ?? null },
+    });
+  }
+
+  async cancelOauth(integrationID: string, attemptID: string): Promise<void> {
+    await this.request<unknown>('DELETE', `/api/integration/${encodeURIComponent(integrationID)}/connect/oauth/${encodeURIComponent(attemptID)}`);
+  }
+
+  /** `POST …/connect/command`: methods that run a local CLI login. */
+  async connectCommand(integrationID: string, body: { methodID: string; label?: string | null }): Promise<{ attemptID: string }> {
+    const payload = await this.request<Envelope<{ attemptID: string; time: { created: number; expires: number } }>>(
+      'POST',
+      `/api/integration/${encodeURIComponent(integrationID)}/connect/command`,
+      { body: { methodID: body.methodID, label: body.label ?? null } },
+    );
+    return payload.data;
+  }
+
+  /** `GET …/connect/command/:attemptID`: poll a command-backed sign-in. */
+  async commandStatus(integrationID: string, attemptID: string): Promise<CommandAttemptStatus> {
+    const payload = await this.request<Envelope<CommandAttemptStatus>>(
+      'GET',
+      `/api/integration/${encodeURIComponent(integrationID)}/connect/command/${encodeURIComponent(attemptID)}`,
+    );
+    return payload.data;
+  }
+
+  /** `POST …/connect/external`: methods handled by a local CLI or gcloud (`external`). */
+  async connectExternal(integrationID: string, body: { methodID: string; answer?: Record<string, FormValue> | null; label?: string | null }): Promise<void> {
+    await this.request<unknown>('POST', `/api/integration/${encodeURIComponent(integrationID)}/connect/external`, {
+      body: { methodID: body.methodID, answer: body.answer ?? null, label: body.label ?? null },
+    });
+  }
+
+  // ---------------------------------------------------------------------------
+  // Commands, mentions, permissions
+
+  /** `GET /api/command`: built-in slash commands plus custom ones from the config. */
+  async listCommands(): Promise<CommandInfo[]> {
+    const payload = await this.request<Envelope<CommandInfo[]>>('GET', '/api/command');
+    return payload?.data ?? [];
+  }
+
+  /** `GET /api/fs/find`: ripgrep-backed path search inside the location. */
+  async findFiles(query: string, options: { type?: 'file' | 'directory'; limit?: number } = {}): Promise<FileEntry[]> {
+    const payload = await this.request<Envelope<FileEntry[]>>('GET', '/api/fs/find', {
+      query: { query, type: options.type, limit: options.limit !== undefined ? String(options.limit) : undefined },
+    });
+    return payload?.data ?? [];
+  }
+
+  /**
+   * Pending permission requests of one session. A child (subagent) session's
+   * requests are reported on the child, so callers must ask for each session
+   * they watch.
+   */
+  async listPermissions(sessionID: string): Promise<PermissionRequest[]> {
+    const payload = await this.request<{ data: PermissionRequest[] }>('GET', `/api/session/${encodeURIComponent(sessionID)}/permission`);
+    return payload?.data ?? [];
+  }
+
+  /** Pending permission requests of every session in the location. */
+  async listPendingPermissions(): Promise<PermissionRequest[]> {
+    const payload = await this.request<Envelope<PermissionRequest[]>>('GET', '/api/permission/request');
+    return payload?.data ?? [];
+  }
+
+  /** Child sessions of a session (subagents started by the `subagent` tool). */
+  async listChildSessions(sessionID: string): Promise<SessionInfo[]> {
+    const sessions = await this.listSessions();
+    return sessions.filter((session) => session.parentID === sessionID);
   }
 
   /**

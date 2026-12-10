@@ -21,6 +21,8 @@ export const EXPECTED_COMMANDS = [
   'opencode.showLogs',
   'opencode.selectModel',
   'opencode.selectAgent',
+  'opencode.connectProvider',
+  'opencode.disconnectProvider',
 ];
 
 export interface TestResult {
@@ -54,6 +56,15 @@ interface ExtensionStatus {
   agentSessions: { registered: boolean; reason?: string };
   chatApi: boolean;
   desktop: { serviceState?: { url: string; pid: number }; clis: number; serviceConfig?: boolean };
+}
+
+interface ProviderSnapshot {
+  server?: string;
+  providers: Array<{ id: string; name: string; connected: boolean; methods: string[]; credentials: number }>;
+  providerDefs: number;
+  integrations: number;
+  models: number;
+  modelsByProvider: Record<string, number>;
 }
 
 interface PromptProbe {
@@ -244,6 +255,61 @@ export async function runSuite(extensionId = EXTENSION_ID, hooks: SuiteHooks = {
       logs.push(`${models.length} model(s), ${models.filter((model) => model.enabled !== false).length} enabled`);
     },
     'model',
+  );
+
+  // Parity: the panel's model/provider menu is driven by these commands.
+  // They must answer with the *full* catalog even when the location was never
+  // booted before (a fresh location answers 0 models on its first call).
+  await check(
+    'provider catalog (parity): models per provider, connections and auth methods',
+    async (logs) => {
+      const snapshot = await vscode.commands.executeCommand<ProviderSnapshot>('opencode._test.providers');
+      if (!snapshot || typeof snapshot.models !== 'number') {
+        throw new Error('opencode._test.providers did not return a snapshot');
+      }
+      const counts = Object.entries(snapshot.modelsByProvider ?? {}).sort((left, right) => right[1] - left[1]);
+      logs.push(`server=${snapshot.server ?? '?'} models=${snapshot.models} providers=${snapshot.providerDefs} integrations=${snapshot.integrations}`);
+      logs.push(`models by provider: ${counts.map(([provider, count]) => `${provider}=${count}`).join(' ')}`);
+      logs.push(`auth methods: ${(snapshot.providers ?? []).map((entry) => `${entry.id}(${entry.connected ? 'on' : 'off'}:${entry.methods.join('|')})`).join(' ')}`);
+      if (snapshot.models === 0) {
+        throw new Skip('no provider is configured for this workspace');
+      }
+    },
+    'model',
+  );
+
+  await check(
+    'slash commands (parity): built-in and custom commands are listed',
+    async (logs) => {
+      const commands = await vscode.commands.executeCommand<Array<{ name: string; description?: string }>>('opencode._test.commands');
+      if (!Array.isArray(commands) || commands.length === 0) {
+        throw new Error('opencode._test.commands returned no commands');
+      }
+      logs.push(`${commands.length} command(s): ${commands.slice(0, 8).map((command) => command.name).join(', ')}`);
+      if (!commands.some((command) => command.name === 'init')) {
+        throw new Error('the built-in /init command is missing');
+      }
+    },
+    'command',
+  );
+
+  await check(
+    'mentions (parity): file search and subagents are reachable',
+    async (logs) => {
+      // The query must match something in *any* workspace: the sandbox opens a
+      // scratch folder, so looking for a repository file would be brittle.
+      const result = await vscode.commands.executeCommand<{ files: Array<{ path: string }>; agents: Array<{ id: string; mode?: string }> }>('opencode._test.mention', 'makefile');
+      const files = result?.files ?? [];
+      const agents = result?.agents ?? [];
+      logs.push(`files=${files.slice(0, 4).map((file) => file.path).join(', ')} agents=${agents.map((agent) => `${agent.id}${agent.mode === 'subagent' ? '(sub)' : ''}`).join(', ')}`);
+      if (!Array.isArray(files)) {
+        throw new Error('opencode._test.mention did not return a file list');
+      }
+      if (!agents.some((agent) => agent.mode === 'subagent')) {
+        throw new Error('no subagent is listed for @ mentions');
+      }
+    },
+    'command',
   );
 
   await check(

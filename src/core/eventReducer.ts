@@ -14,6 +14,8 @@ export interface ToolView {
   output?: string;
   error?: string;
   metadata?: Record<string, unknown>;
+  /** Session opened by this call (`subagent`/`task` tool): the child transcript. */
+  childSessionID?: string;
 }
 
 export interface MessageView {
@@ -125,6 +127,36 @@ export function usageFromAssistant(message: AssistantMessage): UsageView {
   return usage;
 }
 
+/**
+ * Name of the tool that opens a child session. 2.5.x calls it `subagent`;
+ * older builds and the CLI used `task`. Both report the child in
+ * `metadata.sessionID` (`session.tool.progress`) or in the success metadata.
+ */
+const CHILD_SESSION_TOOLS = new Set(['subagent', 'task']);
+
+/**
+ * Extracts the child session id of a subagent tool call. The id arrives in the
+ * tool metadata; the tool output text also names it
+ * ("…(sessionID: ses_…)") for calls recorded before the metadata existed, so
+ * that is used as a fallback.
+ */
+export function childSessionIDOf(name: string, metadata: Record<string, unknown> | undefined, output?: string): string | undefined {
+  if (!CHILD_SESSION_TOOLS.has(name.toLowerCase())) {
+    return undefined;
+  }
+  const fromMetadata = metadata?.sessionID ?? metadata?.childSessionID;
+  if (typeof fromMetadata === 'string' && fromMetadata.startsWith('ses')) {
+    return fromMetadata;
+  }
+  if (output) {
+    const match = /sessionID:\s*(ses[A-Za-z0-9]+)/.exec(output);
+    if (match) {
+      return match[1];
+    }
+  }
+  return undefined;
+}
+
 function toolToView(id: string, name: string, state: ToolState | undefined): ToolView {
   const base: ToolView = { id, name, status: 'running' };
   if (!state) {
@@ -137,6 +169,7 @@ function toolToView(id: string, name: string, state: ToolState | undefined): Too
     base.status = state.status;
     base.output = renderToolContent(state.content);
     base.metadata = state.metadata;
+    base.childSessionID = childSessionIDOf(name, state.metadata, base.output);
     if (state.status === 'error') {
       base.error = state.error ?? base.output ?? 'Tool failed';
     }
@@ -253,6 +286,34 @@ export function applyEvent(state: SessionState, sessionID: string, event: { type
         tools: upsertTool(message.tools, { id: toolID, name: findToolName(message.tools, toolID) ?? 'tool', status: 'running', input }),
       }));
     }
+    case 'session.tool.progress': {
+      // Subagent calls advertise their child session here while running.
+      const toolID = typeof data.id === 'string' ? data.id : undefined;
+      const assistantID = typeof data.assistantMessageID === 'string' ? data.assistantMessageID : undefined;
+      if (!toolID || !assistantID) {
+        return state;
+      }
+      const metadata = data.metadata as Record<string, unknown> | undefined;
+      return upsertAssistant(state, assistantID, (message) => {
+        const name = findToolName(message.tools, toolID) ?? 'tool';
+        const child = childSessionIDOf(name, metadata);
+        const existing = findTool(message.tools, toolID);
+        if (child === undefined && existing?.childSessionID === undefined) {
+          return message;
+        }
+        return {
+          ...message,
+          tools: upsertTool(message.tools, {
+            id: toolID,
+            name,
+            status: existing?.status ?? 'running',
+            input: existing?.input,
+            metadata: metadata ?? existing?.metadata,
+            ...(child !== undefined ? { childSessionID: child } : existing?.childSessionID !== undefined ? { childSessionID: existing.childSessionID } : {}),
+          }),
+        };
+      });
+    }
     case 'session.tool.success':
     case 'session.tool.error': {
       const toolID = typeof data.id === 'string' ? data.id : undefined;
@@ -272,6 +333,11 @@ export function applyEvent(state: SessionState, sessionID: string, event: { type
           output: renderToolContent(content),
           error: failed ? stringifyError(data.error ?? data.content) : undefined,
           metadata: (data.metadata as Record<string, unknown> | undefined) ?? undefined,
+          // Keep the id learned from `session.tool.progress` when the final
+          // metadata omits it (the success payload is truncated).
+          childSessionID:
+            childSessionIDOf(nameOf(message.tools, toolID), data.metadata as Record<string, unknown> | undefined, renderToolContent(content)) ??
+            findTool(message.tools, toolID)?.childSessionID,
         }),
       }));
     }
@@ -316,6 +382,11 @@ function findTool(tools: ToolView[], id: string): ToolView | undefined {
 
 function findToolName(tools: ToolView[], id: string): string | undefined {
   return findTool(tools, id)?.name;
+}
+
+/** Tool name used for the child-session heuristic (`session.tool.success` carries no name). */
+function nameOf(tools: ToolView[], id: string): string {
+  return findTool(tools, id)?.name ?? 'tool';
 }
 
 function upsertTool(tools: ToolView[], next: ToolView): ToolView[] {

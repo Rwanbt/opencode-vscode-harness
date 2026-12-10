@@ -1,11 +1,23 @@
 import * as vscode from 'vscode';
 import { applyEvent, emptyState, historyToState, MessageView, SessionState } from './core/eventReducer';
 import { OpenCodeClient } from './core/opencodeClient';
+import { parseSlashCommand } from './core/mentions';
 import { PromptFileAttachment, ServerEvent, SessionMessage } from './core/types';
 
 export interface ChatShared {
   client(): Promise<OpenCodeClient>;
   directory(): string;
+  /** Slash commands of the location, so `/review …` is sent as a command. */
+  commandNames?: (threadKey: string) => Promise<string[]>;
+}
+
+/** `request.prompt` starting with a known command → that command and its args. */
+export function knownSlashCommand(prompt: string, names: readonly string[]): { name: string; args: string } | undefined {
+  const parsed = parseSlashCommand(prompt);
+  if (!parsed || !names.includes(parsed.name)) {
+    return undefined;
+  }
+  return parsed;
 }
 
 interface ThreadState {
@@ -42,6 +54,16 @@ export class ChatParticipant {
     }
     const participant = api.createChatParticipant('opencode.agent', (request, context, stream, token) => this.handleRequest(request, context, stream, token));
     participant.iconPath = new vscode.ThemeIcon('terminal');
+    // Slash commands declared here show up in the chat picker; any other
+    // `/name` still works because `handleRequest` sends it as a command when
+    // the server knows it (see `knownSlashCommand`).
+    const commandApi = participant as unknown as { commandList?: Array<{ name: string; description: string }> };
+    commandApi.commandList = [
+      { name: 'new', description: 'Start a fresh OpenCode session for this chat thread' },
+      { name: 'plan', description: 'Run the next request with the OpenCode plan agent (read-only)' },
+      { name: 'build', description: 'Run the next request with the OpenCode build agent' },
+      { name: 'commands', description: 'List the OpenCode slash commands available in this workspace' },
+    ];
     this.participant = participant;
     this.participants.push(participant);
   }
@@ -54,13 +76,25 @@ export class ChatParticipant {
         stream.markdown(await this.renderReady(threadKey));
         return;
       }
+      if (request.command === 'commands') {
+        const names = (await this.shared.commandNames?.(threadKey).catch(() => [])) ?? [];
+        stream.markdown(names.length > 0 ? `OpenCode commands in this workspace:\n\n${names.map((name) => `- \`/${name}\``).join('\n')}` : 'The server reports no slash commands for this workspace.');
+        return;
+      }
       if (request.command === 'plan') {
         this.pendingAgent.set(threadKey, 'plan');
       } else if (request.command === 'build') {
         this.pendingAgent.set(threadKey, 'build');
       }
 
-      const prompt = this.composePrompt(request, context);
+      // A message that starts with a known OpenCode slash command is a command,
+      // not prompt text: `/review HEAD~2` → POST /api/session/:id/command.
+      const knownCommands = await this.shared.commandNames?.(threadKey).catch(() => [] as string[]);
+      const command = knownCommands && knownCommands.length > 0 ? knownSlashCommand(request.prompt, knownCommands) : undefined;
+      if (command) {
+        stream.progress(`Running /${command.name}…`);
+      }
+      const prompt = command ? request.prompt : this.composePrompt(request, context);
       if (prompt.trim() === '') {
         stream.markdown('Nothing to send — type a message after `@opencode`.');
         return;
@@ -112,7 +146,11 @@ export class ChatParticipant {
       })().catch(() => undefined);
 
       stream.progress('Sending to OpenCode…');
-      await client.prompt(thread.sessionID, { text: prompt, files: files.length > 0 ? files : undefined, delivery: 'steer' });
+      if (command) {
+        await client.command(thread.sessionID, { name: command.name, text: command.args, files: files.length > 0 ? files : undefined });
+      } else {
+        await client.prompt(thread.sessionID, { text: prompt, files: files.length > 0 ? files : undefined, delivery: 'steer' });
+      }
 
       const finished = await waitForExecution(thread.sessionID, client, eventAbort.signal, token);
       eventAbort.abort();

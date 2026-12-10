@@ -1,14 +1,34 @@
 import { randomBytes } from 'node:crypto';
 import * as vscode from 'vscode';
+import { dedupeModels, providerLabel, providerRowsOf, selectableModels } from './core/catalog';
 import { applyEvent, appendUserMessage, emptyState, historyToState, SessionState, UsageView } from './core/eventReducer';
+import { buildAttachments, composeMentionResults, fileItems, matchAgents, mergeAttachments, parseSlashCommand, symbolItems } from './core/mentions';
 import { OpenCodeClient } from './core/opencodeClient';
-import { AgentInfo, ModelInfo, PromptFileAttachment, ServerEvent, SessionInfo, SessionMessage } from './core/types';
+import { attachmentsFromText, describe, parsePermissionEvent, permissionToDTO, parentOf, readCatalog } from './core/viewHost';
+import type { PickedPart } from './core/mentions';
+import { ProviderEntry, ProvidersService } from './core/providers';
+import { ProviderAuthEvent, providerAuthMessage } from './core/providers';
+import {
+  AgentInfo,
+  CommandInfo,
+  PermissionDecision,
+  PermissionRequest,
+  PromptFileAttachment,
+  ServerEvent,
+  SessionInfo,
+  SessionMessage,
+} from './core/types';
 import type { HostToWebview, ModelOption, SessionSummary, StateDTO, WebviewToHost } from './webview/protocol';
 
 export interface SharedState {
   client(): Promise<OpenCodeClient>;
   directory(): string;
   serverSummary(): { origin?: string; baseUrl?: string; version?: string };
+  /**
+   * Provider connections (connect/disconnect + the rows the UI lists). Created
+   * by the extension so the connect commands and every surface share it.
+   */
+  providers: ProvidersService;
   sessionID(): string | undefined;
   setSessionID(id: string | undefined): void;
   onDidChangeSession: vscode.Event<string | undefined>;
@@ -40,6 +60,21 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
   private contextLimit: number | undefined;
   /** Session title shown in the header (from the server's session record). */
   private title: string | undefined;
+  /** Session records seen so far (model, parent); refreshed on switch and new sessions. */
+  private readonly sessionInfo = new Map<string, SessionInfo>();
+  /** Slash commands of the location (last `GET /api/command`). */
+  private commands: CommandInfo[] = [];
+  /** Agent list including subagents, for `@` mentions. */
+  private agents: AgentInfo[] = [];
+  /** Provider rows, as last sent with the `providers` message. */
+  public providerEntries: ProviderEntry[] = [];
+  /** OAuth attempt being completed, per integration (for `provider-oauth-code`). */
+  private readonly oauthAttempts = new Map<string, string>();
+  /** In-flight catalog load, so a burst of events triggers a single fetch. */
+  private catalogRefresh: Promise<void> | undefined;
+  private catalogRetry: NodeJS.Timeout | undefined;
+  /** Permission requests waiting for an answer, by id. */
+  private readonly pendingPermissions = new Map<string, PermissionRequest>();
 
   constructor(
     private readonly extensionUri: vscode.Uri,
@@ -54,6 +89,17 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
     this.pendingContext.push(...files);
     this.post({ type: 'context-pending', files: [...this.pendingContext] });
     this.reveal();
+  }
+
+  /** Forwards a provider-auth step to the UI (see `HostToWebview: 'provider-auth'`). */
+  showAuthEvent(event: ProviderAuthEvent): void {
+    this.post(providerAuthMessage(event));
+    if (event.phase === 'error' && event.message) {
+      this.post({ type: 'error', message: event.message });
+    }
+    if (event.phase === 'done') {
+      void this.refreshCatalog();
+    }
   }
 
   reveal(): void {
@@ -126,7 +172,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
             <button id="model-trigger" class="pill ghost" title="Model"><span id="model-label">Default model</span><span class="chevron" data-icon="chevron"></span></button>
           </div>
           <div class="composer-right">
-            <button id="add-context" class="icon-btn" title="Add current file or selection" data-icon="at"></button>
+            <button id="add-context" class="icon-btn" title="Add file or context" data-icon="plus"></button>
             <button id="send" class="submit" title="Send (Enter)" data-icon="arrow-up"></button>
           </div>
         </div>
@@ -147,6 +193,11 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
    */
   private decorate(state: SessionState, title?: string): StateDTO {
     const dto: StateDTO = { ...state, messages: state.messages };
+    // A subagent transcript (opened through `select-session`) says who spawned it.
+    const parent = this.sessionID ? this.sessionInfo.get(this.sessionID)?.parentID : undefined;
+    if (parent) {
+      dto.parentSessionID = parent;
+    }
     const resolvedTitle = title ?? this.title;
     if (resolvedTitle) {
       dto.title = resolvedTitle;
@@ -169,6 +220,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
     try {
       const client = await this.client();
       const session = await client.getSession(sessionID);
+      this.sessionInfo.set(sessionID, session);
       this.title = session.title ?? session.id;
       const model = session.model;
       if (model) {
@@ -205,13 +257,15 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
             this.post(queued);
           }
           await this.refreshCatalog();
+          await Promise.all([this.refreshCommands().catch(() => undefined), this.refreshProviders().catch(() => undefined)]);
           await this.ensureSession();
           await this.refreshSessions();
           void this.openEventStream();
+          void this.syncPermissions().then(() => undefined).catch(() => undefined);
           return;
         }
         case 'send':
-          await this.send(message.text);
+          await this.send(message.text, message.parts, message.command);
           return;
         case 'abort':
           await this.abort();
@@ -234,6 +288,52 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
         case 'clear-context':
           this.pendingContext.splice(0, this.pendingContext.length);
           this.post({ type: 'context-pending', files: [] });
+          return;
+        case 'list-commands':
+          await this.refreshCommands();
+          return;
+        case 'list-providers':
+          await this.refreshProviders();
+          return;
+        case 'search-mentions':
+          await this.searchMentions(message.query, message.limit);
+          return;
+        case 'connect-provider': {
+          const result = await this.shared.providers.connect(await this.client(), message);
+          if (result.attemptID) {
+            // Remember the attempt both under the provider id (what the UI
+            // sends back) and the integration id (what the poller reports).
+            this.oauthAttempts.set(message.providerID, result.attemptID);
+            const resolved = await this.shared.providers.resolve(await this.client(), message.providerID).catch(() => undefined);
+            if (resolved) {
+              this.oauthAttempts.set(resolved.integration.id, result.attemptID);
+            }
+            this.post(providerAuthMessage({ phase: 'waiting', integrationID: message.providerID, methodID: message.method, url: result.url, attemptID: result.attemptID }));
+          }
+          await this.refreshProviders().catch(() => undefined);
+          await this.refreshCatalog();
+          return;
+        }
+        case 'set-api-key': {
+          const client = await this.client();
+          const { integration } = await this.shared.providers.resolve(client, message.providerID);
+          await this.shared.providers.connectWithKey(client, integration, { apiKey: message.apiKey, answer: message.answer, label: message.label });
+          await this.refreshProviders().catch(() => undefined);
+          await this.refreshCatalog();
+          return;
+        }
+        case 'provider-oauth-code':
+          await this.submitOauthCode(message.providerID, message.code);
+          return;
+        case 'disconnect-provider': {
+          const removed = await this.shared.providers.disconnect(await this.client(), message.providerID);
+          await this.refreshProviders().catch(() => undefined);
+          await this.refreshCatalog();
+          this.post({ type: 'connection', status: 'ready', detail: removed > 0 ? `Disconnected (${removed} credential(s) removed)` : 'Disconnected' });
+          return;
+        }
+        case 'permission-reply':
+          await this.replyPermission(message);
           return;
         case 'open-external':
           if (/^https?:\/\//i.test(message.url)) {
@@ -315,29 +415,52 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
     this.post({ type: 'sessions', sessions: list, current: this.sessionID });
   }
 
+  /**
+   * Loads the model/agent/provider catalog.
+   *
+   * The location catalog is built lazily by the server, so the first answer
+   * for a fresh directory can be empty or partial (this is what left the panel
+   * with no models after a reload). `readCatalog` polls until the list settles,
+   * and the same is retried once after `provider.updated`/`model.updated`.
+   */
   private async refreshCatalog(): Promise<void> {
+    if (this.catalogRefresh) {
+      return this.catalogRefresh;
+    }
+    this.catalogRefresh = this.loadCatalog().finally(() => {
+      this.catalogRefresh = undefined;
+    });
+    return this.catalogRefresh;
+  }
+
+  private async loadCatalog(): Promise<void> {
     const client = await this.client();
-    const [models, agents] = await Promise.all([client.listModels().catch(() => [] as ModelInfo[]), client.listAgents().catch(() => [] as AgentInfo[])]);
+    const snapshot = await readCatalog(client);
+    const { models, agents, providers, integrations } = snapshot;
     const config = vscode.workspace.getConfiguration('opencode');
     const preferred = config.get<string>('model', '');
-    const visibleModels: ModelOption[] = models
-      .filter((model) => model.enabled !== false)
-      .map((model) => {
-        const option: ModelOption = { providerID: model.providerID, modelID: model.id, name: model.name ?? model.id };
-        const provider = model.providerID;
-        if (provider) {
-          option.providerName = providerName(provider);
-        }
-        const limit = model.limit?.context;
-        if (typeof limit === 'number' && Number.isFinite(limit)) {
-          option.contextLimit = limit;
-          this.modelLimits.set(`${model.providerID}/${model.id}`, limit);
-        }
-        return option;
-      });
+    const visibleModels: ModelOption[] = dedupeModels(selectableModels(models, providers)).map((model) => {
+      const option: ModelOption = { providerID: model.providerID, modelID: model.id, name: model.name ?? model.id };
+      option.providerName = providerLabel(model.providerID, providers);
+      const limit = model.limit?.context;
+      if (typeof limit === 'number' && Number.isFinite(limit)) {
+        option.contextLimit = limit;
+        this.modelLimits.set(`${model.providerID}/${model.id}`, limit);
+      }
+      return option;
+    });
 
+    const sessionModel = await this.sessionModel();
     const configured = preferred.includes('/') ? preferred.split('/') : [];
-    const current = configured.length === 2 ? { providerID: configured[0], modelID: configured[1] } : visibleModels[0];
+    const candidates = [
+      sessionModel,
+      configured.length === 2 ? { providerID: configured[0], modelID: configured[1] } : undefined,
+      visibleModels[0],
+    ];
+    const current = candidates.find(
+      (candidate): candidate is { providerID: string; modelID: string } =>
+        candidate !== undefined && visibleModels.some((option) => option.providerID === candidate.providerID && option.modelID === candidate.modelID),
+    );
     // Keep the context meter in sync with whichever model the UI shows.
     const selected = visibleModels.find((option) => option.providerID === current?.providerID && option.modelID === current?.modelID) ?? visibleModels[0];
     if (selected?.contextLimit !== undefined) {
@@ -349,6 +472,8 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
       // built-in pair is always valid to request.
       primaryAgents.push({ id: 'build', name: 'Build' }, { id: 'plan', name: 'Plan' });
     }
+    this.agents = agents;
+    const rows = providerRowsOf(visibleModels, providers, integrations);
     this.post({
       type: 'catalog',
       models: visibleModels,
@@ -356,24 +481,186 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
       currentModel: current ? { providerID: current.providerID, modelID: current.modelID } : undefined,
       currentAgent: config.get<string>('agent', 'build'),
       server: this.shared.serverSummary(),
+      // Shown even when the model list is empty: a provider that needs a key
+      // must be reachable from the picker instead of a blank menu.
+      providers: rows,
+    });
+    this.log.appendLine(
+      `[catalog] ${visibleModels.length} model(s) across ${new Set(visibleModels.map((model) => model.providerID)).size} provider(s), ${primaryAgents.length} agent(s), ${providers.length} provider definition(s)`,
+    );
+    if (models.length === 0) {
+      // Keep trying in the background; `provider.updated` usually arrives next.
+      this.scheduleCatalogRetry();
+    }
+  }
+
+  /** One delayed retry, used when the server answered an empty catalog. */
+  private scheduleCatalogRetry(): void {
+    if (this.catalogRetry) {
+      return;
+    }
+    this.catalogRetry = setTimeout(() => {
+      this.catalogRetry = undefined;
+      void this.refreshCatalog().catch((error: unknown) => {
+        this.log.appendLine(`[catalog] retry failed: ${error instanceof Error ? error.message : String(error)}`);
+      });
+    }, 1500);
+    this.catalogRetry.unref?.();
+  }
+
+  /** The model the current session runs on (preferred over the setting). */
+  private async sessionModel(): Promise<{ providerID: string; modelID: string } | undefined> {
+    const session = this.sessionID ? this.sessionInfo.get(this.sessionID) : undefined;
+    return session?.model ? { providerID: session.model.providerID, modelID: session.model.id } : undefined;
+  }
+
+  /** Slash commands of the location (built-in + custom). */
+  private async refreshCommands(): Promise<void> {
+    const commands = await (await this.client()).listCommands().catch(() => [] as CommandInfo[]);
+    this.commands = commands;
+    this.post({ type: 'commands', commands: commands.map((command) => ({ name: command.name, description: command.description })) });
+  }
+
+  /** Provider/connection rows for the UI. */
+  private async refreshProviders(): Promise<void> {
+    const client = await this.client();
+    const { entries } = await this.shared.providers.snapshot(client);
+    this.providerEntries = entries;
+    this.post({
+      type: 'providers',
+      providers: entries.map((entry) => ({
+        id: entry.id,
+        name: entry.name,
+        providerIDs: entry.providerIDs,
+        connected: entry.connected,
+        connections: entry.connections,
+        methods: entry.methods,
+      })),
     });
   }
 
-  private async send(text: string): Promise<void> {
+  /**
+   * Sends a prompt. A message starting with a known `/command` goes through
+   * `POST /api/session/:id/command` (the server answers `204` and runs the
+   * command as a turn); everything else is a `/prompt` with the picked files
+   * and agents attached. Mentions typed as `@path`/`@agent` are recovered from
+   * the text, so they work even when the UI only sent `text`.
+   */
+  private async send(text: string, parts: PickedPart[] = [], command?: { name: string; args: string }): Promise<void> {
     const trimmed = text.trim();
     if (trimmed === '') {
       return;
     }
     const client = await this.client();
     const sessionID = await this.ensureSession();
+    const directory = this.shared.directory();
     const files = this.pendingContext.splice(0, this.pendingContext.length);
     this.post({ type: 'context-pending', files: [] });
+
+    // Only a *known* command goes to the command endpoint: an unknown `/foo`
+    // stays a normal prompt so the text reaches the model unchanged.
+    const parsed = command ?? parseSlashCommand(trimmed);
+    const knownCommand = parsed ? (command ?? this.commands.find((entry) => entry.name === parsed.name)) : undefined;
+    const inferred = [...parts, ...attachmentsFromText(trimmed, this.agents, directory)];
+    const attachments = mergeAttachments(buildAttachments(inferred, trimmed, directory), files);
+
     this.state = appendUserMessage(this.state, `local-${Date.now()}`, trimmed);
     this.state = { ...this.state, status: 'running' };
     this.post({ type: 'state', state: this.decorate(this.state), sessionID });
-    await client.prompt(sessionID, { text: trimmed, files: files.length > 0 ? files : undefined, delivery: 'steer' });
+    try {
+      if (parsed && knownCommand) {
+        this.log.appendLine(`[send] command /${parsed.name} ${parsed.args} (${attachments.files.length} file(s), ${attachments.agents.length} agent(s))`);
+        await client.command(sessionID, {
+          name: parsed.name,
+          text: parsed.args,
+          files: attachments.files.length > 0 ? attachments.files : undefined,
+          agents: attachments.agents.length > 0 ? attachments.agents : undefined,
+        });
+      } else {
+        await client.prompt(sessionID, {
+          text: trimmed,
+          files: attachments.files.length > 0 ? attachments.files : undefined,
+          agents: attachments.agents.length > 0 ? attachments.agents : undefined,
+          delivery: 'steer',
+        });
+      }
+    } catch (error) {
+      this.state = { ...this.state, status: 'idle' };
+      this.post({ type: 'state', state: this.decorate(this.state), sessionID });
+      throw error;
+    }
     void this.openEventStream();
     await this.refreshSessions();
+  }
+
+  /** `@` autocomplete: files from the server, agents and symbols locally. */
+  private async searchMentions(query: string, limit = 20): Promise<void> {
+    const client = await this.client();
+    const limit0 = Math.max(1, Math.min(50, limit));
+    const files = await client
+      .findFiles(query.trim(), { type: 'file', limit: Math.max(limit0, 10) })
+      .catch(() => []);
+    const transcript = this.state.messages.map((message) => message.text);
+    const items = composeMentionResults(
+      {
+        agent: matchAgents(this.agents, query),
+        file: fileItems(files, this.shared.directory()),
+        symbol: symbolItems(transcript, query),
+      },
+      limit0,
+    );
+    this.post({ type: 'mention-results', query, items });
+  }
+
+  private async submitOauthCode(providerID: string, code: string): Promise<void> {
+    const client = await this.client();
+    const { integration } = await this.shared.providers.resolve(client, providerID);
+    const attemptID = this.oauthAttempts.get(integration.id);
+    if (!attemptID) {
+      throw new Error(`No pending sign-in for ${integration.name}. Start the connection again.`);
+    }
+    await this.shared.providers.submitCode(client, integration.id, attemptID, code);
+    this.oauthAttempts.delete(integration.id);
+    await this.refreshProviders().catch(() => undefined);
+    await this.refreshCatalog();
+  }
+
+  /**
+   * Answers a permission request. The decision is sent to the request's own
+   * session (a subagent's request lives on the child session).
+   */
+  private async replyPermission(message: { id: string; reply: PermissionDecision; sessionID?: string; message?: string }): Promise<void> {
+    const request = this.pendingPermissions.get(message.id);
+    const sessionID = message.sessionID ?? request?.sessionID;
+    if (!sessionID) {
+      throw new Error('Permission request not found.');
+    }
+    const client = await this.client();
+    await client.respondPermission(sessionID, message.id, message.reply, message.message);
+    this.pendingPermissions.delete(message.id);
+    this.post({ type: 'permission-dismissed', id: message.id });
+    this.log.appendLine(`[permission] ${message.id} (${request?.action ?? '?'}) → ${message.reply}`);
+  }
+
+  /**
+   * Lists pending permission requests (the event stream only reports requests
+   * raised while the view was open) and forwards them to the UI.
+   */
+  private async syncPermissions(): Promise<void> {
+    const client = await this.client();
+    const requests = await client.listPendingPermissions().catch(() => [] as PermissionRequest[]);
+    for (const request of requests) {
+      this.announcePermission(request);
+    }
+  }
+
+  private announcePermission(request: PermissionRequest): void {
+    if (this.pendingPermissions.has(request.id)) {
+      return;
+    }
+    this.pendingPermissions.set(request.id, request);
+    const parent = parentOf(request.sessionID, this.sessionInfo);
+    this.post({ type: 'permission', ...permissionToDTO(request, parent) });
   }
 
   private async abort(): Promise<void> {
@@ -457,15 +744,75 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
   }
 
   private onServerEvent(event: ServerEvent): void {
+    const data = event.data ?? {};
     if (event.type === 'server.connected') {
       this.post({ type: 'connection', status: 'ready', detail: 'Connected' });
+      // The server replays nothing: re-read what the connection may have missed.
+      void this.refreshCommands().catch(() => undefined);
+      void this.syncPermissions().catch(() => undefined);
+      return;
+    }
+    // Catalog changes: the provider list, models, agents and commands are
+    // rebuilt per location and published when they settle.
+    if (event.type === 'provider.updated' || event.type === 'model.updated') {
+      void this.refreshCatalog().catch((error: unknown) => this.log.appendLine(`[catalog] refresh failed: ${describe(error)}`));
+      return;
+    }
+    if (event.type === 'agent.updated') {
+      void this.refreshCatalog().catch(() => undefined);
+      return;
+    }
+    if (event.type === 'command.updated') {
+      void this.refreshCommands().catch(() => undefined);
+      return;
+    }
+    if (event.type === 'credential.updated' || event.type === 'credential.switched' || event.type === 'integration.updated') {
+      void this.refreshProviders().catch(() => undefined);
+      void this.refreshCatalog().catch(() => undefined);
+      return;
+    }
+    if (event.type === 'permission.asked') {
+      const request = parsePermissionEvent(data);
+      if (request) {
+        this.announcePermission(request);
+      }
+      return;
+    }
+    if (event.type === 'permission.replied') {
+      const id = typeof data.requestID === 'string' ? data.requestID : undefined;
+      if (id) {
+        this.pendingPermissions.delete(id);
+        this.post({ type: 'permission-dismissed', id });
+      }
+      return;
+    }
+    if (event.type === 'session.created' || event.type === 'session.deleted') {
+      const created = typeof data.sessionID === 'string' ? data.sessionID : undefined;
+      if (created && typeof data.parentID === 'string') {
+        // A subagent started for the open session: its tools and permissions
+        // must reach the parent transcript, so remember the relationship.
+        this.sessionInfo.set(created, {
+          id: created,
+          parentID: data.parentID as string,
+          title: typeof data.title === 'string' ? data.title : undefined,
+          projectID: '',
+          time: { created: 0, updated: 0 },
+        } as SessionInfo);
+        this.log.appendLine(`[subagent] child session ${created} of ${String(data.parentID)}`);
+      }
+      if (event.type === 'session.deleted' && created) {
+        this.sessionInfo.delete(created);
+      }
+      if (event.type === 'session.created' && created) {
+        void this.decorateChildTools(created);
+      }
+      void this.refreshSessions();
       return;
     }
     if (event.type === 'session.inbox.enqueued') {
       void this.refreshSessions();
     }
     const watched = new Set([this.sessionID, ...this.history.keys()]);
-    const data = event.data ?? {};
     const sessionID = typeof data.sessionID === 'string' ? data.sessionID : undefined;
     if (!sessionID || !watched.has(sessionID)) {
       return;
@@ -485,6 +832,41 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
     }
   }
 
+  /**
+   * Links a subagent tool card to the child session it opened. The link comes
+   * from `session.tool.progress` while the child runs, or from the tool's
+   * stored metadata once the call completes; the transcript is re-read once so
+   * a card whose metadata was truncated still gets its link.
+   */
+  private async decorateChildTools(childSessionID: string): Promise<void> {
+    if (!this.sessionID) {
+      return;
+    }
+    try {
+      const client = await this.client();
+      const messages = (await client.listMessages(this.sessionID)) as SessionMessage[];
+      const hasSubagent = messages.some(
+        (message) =>
+          message.type === 'assistant' &&
+          (message.content ?? []).some((part) => part.type === 'tool' && /^(subagent|task)$/i.test(part.name)),
+      );
+      if (!hasSubagent) {
+        return;
+      }
+      const state = historyToState(messages);
+      const index = this.history.get(this.sessionID) ?? this.state;
+      // Keep the live state when it is already streaming; only fill in links.
+      const merged = index.status === 'running' ? index : state;
+      this.history.set(this.sessionID, merged);
+      if (this.sessionID && merged === this.state) {
+        this.post({ type: 'state', state: this.decorate(merged), sessionID: this.sessionID });
+      }
+      this.log.appendLine(`[subagent] child ${childSessionID} visible from ${this.sessionID}`);
+    } catch (error) {
+      this.log.appendLine(`[subagent] could not refresh child links: ${describe(error)}`);
+    }
+  }
+
   dispose(): void {
     this.eventAbort?.abort();
     for (const subscription of this.subscriptions) {
@@ -492,6 +874,12 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
     }
   }
 }
+
+/**
+ * Reads the model/agent/provider catalog of the location, waiting for the
+ * server to finish booting it. See `CatalogReadiness`: a fresh location answers
+ * an empty or partial `/api/model` on the first calls.
+ */
 
 /** Human-readable provider label (`opencode-go` → `OpenCode Go`). */
 export function providerName(providerID: string): string {

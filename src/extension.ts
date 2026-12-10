@@ -6,15 +6,19 @@ import { AgentSessions } from './agentSessions';
 import { ChatParticipant } from './chatParticipant';
 import { ChatViewProvider, SharedState } from './chatView';
 import { buildDeepLink, discoverService, findDesktopClis, readServiceConfig } from './core/desktopDiscovery';
+import { authMethods } from './core/catalog';
 import { OpenCodeClient } from './core/opencodeClient';
+import { ProviderAuthEvent, ProvidersService } from './core/providers';
 import { ServerManager } from './core/serverManager';
+import { readCatalog } from './core/viewHost';
 import { maybeStartIntegrationRunner } from './integrationRunner';
-import { PromptFileAttachment } from './core/types';
+import { IntegrationInfo, PromptFileAttachment, ProviderInfo } from './core/types';
 
 let manager: ServerManager | undefined;
 let view: ChatViewProvider | undefined;
 let participant: ChatParticipant | undefined;
 let agentSessions: AgentSessions | undefined;
+let providers: ProvidersService | undefined;
 let log: vscode.OutputChannel | undefined;
 let currentSessionID: string | undefined;
 const sessionChanged = new vscode.EventEmitter<string | undefined>();
@@ -141,6 +145,91 @@ function runCommand(command: string, args: string[], cwd: string): Promise<boole
   });
 }
 
+/** Provider picker for the connect/disconnect commands. */
+async function pickProvider(entries: ReadonlyArray<{ id: string; name: string; connected: boolean; connections: Array<{ label: string }> }>, integrations: IntegrationInfo[], title: string): Promise<string | undefined> {
+  const connectable = new Set(integrations.map((integration) => integration.id));
+  const items = entries
+    .filter((entry) => connectable.has(entry.id) || entry.connected)
+    .map((entry) => ({
+      label: entry.name,
+      description: entry.connected ? `connected${entry.connections[0] ? ` · ${entry.connections[0].label}` : ''}` : 'not connected',
+      providerID: entry.id,
+    }));
+  const picked = await vscode.window.showQuickPick(items, { title, matchOnDescription: true });
+  return picked?.providerID;
+}
+
+/**
+ * QuickPick equivalent of the sidebar's "Connect provider" dialog: pick a
+ * method, fill the form if the method declares one, then run the flow.
+ * OAuth opens the browser and reports progress in the output channel.
+ */
+async function runConnectFlow(client: OpenCodeClient, providerID: string, integrations: IntegrationInfo[], providerDefs: ProviderInfo[]): Promise<void> {
+  const provider = providerDefs.find((entry) => entry.id === providerID);
+  const integration = integrations.find((entry) => entry.id === provider?.integrationID);
+  if (!integration || !providers) {
+    void vscode.window.showWarningMessage(`OpenCode: ${provider?.name ?? providerID} has no connectable integration (configured in opencode.json or by a plugin).`);
+    return;
+  }
+  const options = authMethods(integration, 0);
+  const methodPick = await vscode.window.showQuickPick(
+    options.map((method) => ({ label: method.label, description: method.kind, method })),
+    { title: `Connect ${integration.name}` },
+  );
+  if (!methodPick) {
+    return;
+  }
+  const method = methodPick.method;
+  const answer: Record<string, string | number | boolean | string[]> = {};
+  for (const field of method.fields.filter((entry) => !entry.hidden)) {
+    const values = field.options && field.options.length > 0 ? field.options.map((option) => option.value) : undefined;
+    const value = await vscode.window.showInputBox({
+      title: field.title ?? field.key,
+      prompt: field.description,
+      placeHolder: field.placeholder,
+      value: typeof field.default === 'string' ? field.default : undefined,
+      ignoreFocusOut: true,
+      validateInput: (input) => {
+        if (field.required && input.trim() === '') {
+          return `${field.title ?? field.key} is required`;
+        }
+        if (field.pattern && input !== '' && !new RegExp(field.pattern).test(input)) {
+          return `Does not match ${field.pattern}`;
+        }
+        if (values && input !== '' && !values.includes(input)) {
+          return `Choose one of: ${values.join(', ')}`;
+        }
+        return undefined;
+      },
+    });
+    if (value === undefined) {
+      return;
+    }
+    answer[field.key] = value;
+  }
+  try {
+    const result = await providers.connect(client, { providerID, method: method.id, answer: Object.keys(answer).length > 0 ? answer : undefined });
+    view?.notifyServerReplaced();
+    if (result.status === 'connected') {
+      void vscode.window.showInformationMessage(`OpenCode: ${integration.name} connected.`);
+      return;
+    }
+    if (result.attemptID && (method.kind === 'oauth')) {
+      const code = await vscode.window.showInputBox({
+        title: `Sign in to ${integration.name}`,
+        prompt: 'Paste the code shown by the provider (or press Enter if the browser completed the sign-in)',
+        ignoreFocusOut: true,
+      });
+      if (code && code.trim() !== '') {
+        await providers.submitCode(client, integration.id, result.attemptID, code);
+        view?.notifyServerReplaced();
+      }
+    }
+  } catch (error) {
+    void vscode.window.showErrorMessage(`OpenCode: ${error instanceof Error ? error.message : String(error)}`);
+  }
+}
+
 export async function activate(context: vscode.ExtensionContext): Promise<void> {
   log = vscode.window.createOutputChannel('OpenCode');
   const channel = log;
@@ -159,9 +248,27 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   });
   context.subscriptions.push({ dispose: () => manager?.dispose() });
 
+  // Provider connections: the service is shared by the sidebar and the
+  // commands so QuickPick flows and webview flows see the same state.
+  providers = new ProvidersService({
+    log: (message) => channel.appendLine(`[providers] ${message}`),
+    openExternal: (url) => Promise.resolve(vscode.env.openExternal(vscode.Uri.parse(url))),
+    promptInput: async (options) => vscode.window.showInputBox({ ...options, ignoreFocusOut: true }),
+    copyToClipboard: async (text) => {
+      await vscode.env.clipboard.writeText(text);
+      void vscode.window.showInformationMessage(`OpenCode: sign-in URL copied to the clipboard. ${text}`);
+    },
+    onChanged: () => {
+      channel.appendLine('[providers] catalog changed; refreshing surfaces.');
+      view?.notifyServerReplaced();
+    },
+    onAuth: (event: ProviderAuthEvent) => view?.showAuthEvent(event),
+  });
+
   const shared: SharedState = {
     client: getClient,
     directory,
+    providers,
     serverSummary: () => ({
       origin: manager?.current?.origin,
       baseUrl: manager?.current?.baseUrl,
@@ -184,7 +291,18 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     sessionsChanged,
   );
 
-  participant = new ChatParticipant({ client: getClient, directory }, channel);
+  participant = new ChatParticipant(
+    {
+      client: getClient,
+      directory,
+      commandNames: async () => {
+        const client = await getClient();
+        const commands = await client.listCommands().catch(() => []);
+        return commands.map((command) => command.name);
+      },
+    },
+    channel,
+  );
   participant.register();
 
   agentSessions = new AgentSessions(
@@ -238,6 +356,59 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     }),
     vscode.commands.registerCommand('opencode.openInDesktop', () => openInDesktop(currentSessionID)),
     vscode.commands.registerCommand('opencode.showLogs', () => channel.show(true)),
+    vscode.commands.registerCommand('opencode.connectProvider', async (providerID?: string) => {
+      const client = await getClient();
+      const snapshot = await providers!.snapshot(client);
+      const chosen = providerID ?? (await pickProvider(snapshot.entries, snapshot.integrations, 'Connect a provider'));
+      if (!chosen) {
+        return;
+      }
+      await runConnectFlow(client, chosen, snapshot.integrations, snapshot.providers);
+    }),
+    vscode.commands.registerCommand('opencode.disconnectProvider', async (providerID?: string) => {
+      const client = await getClient();
+      const snapshot = await providers!.snapshot(client);
+      const chosen = providerID ?? (await pickProvider(snapshot.entries, snapshot.integrations, 'Disconnect a provider'));
+      if (!chosen) {
+        return;
+      }
+      const removed = await providers!.disconnect(client, chosen);
+      view?.notifyServerReplaced();
+      void vscode.window.showInformationMessage(`OpenCode: ${removed} credential(s) removed for ${chosen}.`);
+    }),
+    vscode.commands.registerCommand('opencode._test.providers', async () => {
+      const client = await getClient();
+      const snapshot = await providers!.snapshot(client);
+      // Probe with the same polled read the panel uses.
+      const catalog = await readCatalog(client);
+      const models = catalog.models;
+      const counts: Record<string, number> = {};
+      for (const model of models) {
+        counts[model.providerID] = (counts[model.providerID] ?? 0) + 1;
+      }
+      return {
+        server: manager?.current?.baseUrl,
+        providers: snapshot.entries.map((entry) => ({ id: entry.id, name: entry.name, connected: entry.connected, methods: entry.methods.map((method) => `${method.kind}:${method.id}`), credentials: entry.connections.length })),
+        providerDefs: snapshot.providers.length,
+        integrations: snapshot.integrations.length,
+        models: models.length,
+        modelsByProvider: counts,
+      };
+    }),
+    vscode.commands.registerCommand('opencode._test.commands', async () => {
+      const client = await getClient();
+      return client.listCommands();
+    }),
+    vscode.commands.registerCommand('opencode._test.mention', async (query: string) => {
+      const client = await getClient();
+      const [files, agents] = await Promise.all([client.findFiles(query, { limit: 10 }).catch(() => []), client.listAgents().catch(() => [])]);
+      return { files, agents: agents.map((agent) => ({ id: agent.id, mode: agent.mode })) };
+    }),
+    vscode.commands.registerCommand('opencode._test.runCommand', async (sessionID: string, name: string, args = '') => {
+      const client = await getClient();
+      await client.command(sessionID, { name, text: args });
+      return { sessionID, name };
+    }),
     vscode.commands.registerCommand('opencode.selectModel', async () => {
       const client = await getClient();
       const models = (await client.listModels()).filter((model) => model.enabled !== false);
