@@ -67,6 +67,21 @@ interface ProviderSnapshot {
   modelsByProvider: Record<string, number>;
 }
 
+/** `opencode._test.parity` (host parity §9). */
+interface HostParity {
+  commands: Array<{ name: string; kind: 'server' | 'client'; action?: string }>;
+  credentials: Array<{ id: string; integrationID: string; label: string; type: string; active: boolean }>;
+  hasGoKey: boolean;
+  mcp: Array<{ name: string; status: { status: string; error?: string } }>;
+  customProviders: Array<{ id: string; name: string; baseURL?: string; models: Array<{ id: string }> }>;
+  configDocuments: Array<{ path?: string }>;
+  usageLimits: unknown;
+  models: number;
+  modelsWithVariants: number;
+  sampleVariants: Array<{ key: string; variants: string[] }>;
+  modelState?: { favorite: unknown[]; recent: unknown[]; visibility: unknown; variants: unknown };
+}
+
 interface PromptProbe {
   sessionID: string;
   streamed: string;
@@ -329,6 +344,41 @@ export async function runSuite(extensionId = EXTENSION_ID, hooks: SuiteHooks = {
       const answered = `${result.streamed}\n${transcript}`.toUpperCase();
       if (!answered.includes(token)) {
         throw new Error(`reply does not contain ${token}: ${answered.slice(0, 300)}`);
+      }
+    },
+    'model',
+  );
+
+  // ADDED (host parity §9): the messages and endpoints the panel now relies on.
+  await check(
+    'host parity: model rows with variants, model-prefs, credentials, MCP, usage limits',
+    async (logs) => {
+      const parity = await vscode.commands.executeCommand<HostParity>('opencode._test.parity');
+      if (!parity) {
+        throw new Error('opencode._test.parity did not answer');
+      }
+      logs.push(`models=${parity.models} withVariants=${parity.modelsWithVariants} sample=${JSON.stringify(parity.sampleVariants)}`);
+      logs.push(
+        `credentials=${parity.credentials.map((entry) => `${entry.integrationID}:${entry.type}${entry.active ? '*' : ''}`).join(',')} goKey=${parity.hasGoKey ? 'present' : 'absent'}`,
+      );
+      logs.push(`mcp=${parity.mcp.map((server) => `${server.name}:${server.status.status}`).join(',')}`);
+      logs.push(`customProviders=${parity.customProviders.map((provider) => provider.id).join(',')} documents=${JSON.stringify(parity.configDocuments)}`);
+      logs.push(`usageLimits=${parity.usageLimits === null ? 'null (no Console sign-in)' : 'info'}`);
+      logs.push(`client commands=${parity.commands.filter((command) => command.kind === 'client').length}/${parity.commands.length}`);
+      if (parity.models === 0) {
+        throw new Skip('no provider is configured for this workspace');
+      }
+      if (parity.modelsWithVariants === 0) {
+        throw new Error('the server reports no model variants, the reasoning-effort flyout would be empty');
+      }
+      if (!parity.credentials.every((entry) => !('value' in entry) && !('key' in entry) && !('access' in entry))) {
+        throw new Error('a credential value reached the summary list');
+      }
+      if (parity.modelState && (parity.modelState.favorite.length > 50 || parity.modelState.recent.length > 5)) {
+        throw new Error(`the persisted ModelState breaks its caps: ${parity.modelState.favorite.length}/${parity.modelState.recent.length}`);
+      }
+      if (!Object.prototype.hasOwnProperty.call(parity, 'hasGoKey')) {
+        throw new Error('opencode._test.parity does not report the Go key presence');
       }
     },
     'model',
