@@ -129,6 +129,18 @@
         "command": "opencode.selectAgent",
         "title": "Select Agent",
         "category": "OpenCode"
+      },
+      {
+        "command": "opencode.connectProvider",
+        "title": "Connect Provider…",
+        "category": "OpenCode",
+        "icon": "$(plug)"
+      },
+      {
+        "command": "opencode.disconnectProvider",
+        "title": "Disconnect Provider…",
+        "category": "OpenCode",
+        "icon": "$(debug-disconnect)"
       }
     ],
     "menus": {

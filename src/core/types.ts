@@ -36,6 +36,126 @@ export interface AgentInfo {
   model?: ModelRef;
 }
 
+/**
+ * `GET /api/provider`: a configured provider (credentials and integrations
+ * resolved server-side). `activation` is the user's switch: `enabled`,
+ * `disabled`, or `auto` (on when it has a usable credential).
+ */
+export interface ProviderInfo {
+  id: string;
+  canonical?: string;
+  /** Integration id the provider authenticates through (a key in `/api/integration`). */
+  integrationID?: string;
+  name: string;
+  activation?: 'auto' | 'enabled' | 'disabled';
+  package?: string;
+  settings?: Record<string, unknown>;
+  headers?: Record<string, string>;
+}
+
+/**
+ * A stored connection of an integration: a credential (`type: 'credential'`)
+ * or an environment variable the server noticed (`type: 'env'`).
+ */
+export type ConnectionInfo =
+  | {
+      type: 'credential';
+      id: string;
+      label: string;
+      method: 'key' | 'oauth' | 'external';
+      status?: { status: 'needs_auth'; message: string; url?: string };
+    }
+  | { type: 'env'; name: string; status?: { status: 'needs_auth'; message: string } };
+
+/** Form field of an `external` (or `oauth`) connection method. */
+export interface FormField {
+  key: string;
+  type: 'string' | 'number' | 'integer' | 'boolean' | 'multiselect' | 'external';
+  title?: string;
+  description?: string;
+  required?: boolean;
+  hidden?: boolean;
+  placeholder?: string;
+  default?: string | number | boolean | string[];
+  options?: Array<{ value: string; label: string; description?: string }>;
+  pattern?: string;
+  custom?: boolean;
+  when?: Array<{ key: string; op: 'eq' | 'neq'; value: string | number | boolean }>;
+  /** `external` fields only: URL to open. */
+  url?: string;
+}
+
+export type IntegrationMethod =
+  | { type: 'key'; label?: string; id?: string; form?: FormField[] }
+  | { type: 'oauth'; id: string; label: string; form?: FormField[] }
+  | { type: 'command'; id: string; label: string; command: string[] }
+  | { type: 'external'; id: string; label: string; form?: FormField[] }
+  | { type: 'env'; names: string[] };
+
+export interface IntegrationInfo {
+  id: string;
+  name: string;
+  metadata?: Record<string, unknown>;
+  methods: IntegrationMethod[];
+  connections: ConnectionInfo[];
+}
+
+/**
+ * One OAuth attempt (`POST /api/integration/:id/connect/oauth`).
+ * `mode: 'auto'` means the browser callback completes it; `mode: 'code'`
+ * means the user pastes a code into `.../complete` (also required when
+ * `paste` is set, together with `instructions`).
+ */
+export interface OAuthAttempt {
+  attemptID: string;
+  url: string;
+  instructions?: string;
+  mode: 'auto' | 'code';
+  paste?: true;
+  time: { created: number; expires: number };
+}
+
+export type AttemptStatus =
+  | { status: 'pending'; time: { created: number; expires: number } }
+  | { status: 'complete'; time: { created: number; expires: number } }
+  | { status: 'failed'; message: string; time: { created: number; expires: number } }
+  | { status: 'expired'; time: { created: number; expires: number } };
+
+/** Status of a `command`-method sign-in attempt (`…/connect/command/:attemptID`). */
+export type CommandAttemptStatus =
+  | { status: 'pending'; message?: string; time: { created: number; expires: number } }
+  | { status: 'complete'; time: { created: number; expires: number } }
+  | { status: 'failed'; message: string; time: { created: number; expires: number } }
+  | { status: 'expired'; time: { created: number; expires: number } };
+
+export interface CommandInfo {
+  name: string;
+  description?: string;
+}
+
+/** `GET /api/fs/find`: a path relative to the location directory. */
+export interface FileEntry {
+  path: string;
+  type: 'file' | 'directory';
+}
+
+/**
+ * `Permission.Request`: asked over `permission.asked` and listed by
+ * `GET /api/session/:id/permission`. `action` is the tool permission class
+ * (`read`, `write`, `bash`, `question`, …), `resources` the paths or command
+ * patterns the rule applies to.
+ */
+export interface PermissionRequest {
+  id: string;
+  sessionID: string;
+  action: string;
+  resources: string[];
+  save?: string[];
+  metadata?: Record<string, unknown>;
+  source?: { type: 'tool'; messageID: string; id: string };
+  message?: string;
+}
+
 export interface SessionInfo {
   id: string;
   projectID: string;
@@ -152,12 +272,34 @@ export interface PromptFileAttachment {
   uri: string;
   name?: string;
   description?: string;
+  /** Offsets of the `@`-mention in the prompt text this attachment replaces. */
+  mention?: { start: number; end: number; text: string };
+}
+
+/** An `@agent` mention; the server records it next to the `@name` in the text. */
+export interface PromptAgentAttachment {
+  name: string;
+  mention?: { start: number; end: number; text: string };
 }
 
 export interface PromptBody {
   text: string;
   files?: PromptFileAttachment[];
-  agents?: Array<{ name: string }>;
+  agents?: PromptAgentAttachment[];
+  skills?: Array<{ id: string; mention?: { start: number; end: number; text: string } }>;
+  metadata?: Record<string, unknown>;
+  delivery?: 'steer' | 'queue';
+  /** `false` queues the message without starting the agent. */
+  resume?: boolean;
+}
+
+/** `POST /api/session/:id/command`: a slash command and its arguments. */
+export interface CommandBody {
+  name: string;
+  text: string;
+  files?: PromptFileAttachment[];
+  agents?: PromptAgentAttachment[];
+  skills?: Array<{ id: string; mention?: { start: number; end: number; text: string } }>;
   delivery?: 'steer' | 'queue';
 }
 
