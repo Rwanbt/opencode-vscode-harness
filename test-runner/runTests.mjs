@@ -435,6 +435,13 @@ async function main() {
     return { report, output };
   };
 
+  // Launching VS Code windows is disruptive on a workstation: require an
+  // explicit opt-in (CI sets OPENCODE_ALLOW_GUI_TESTS=1 in the workflow).
+  if (!process.env.CI && process.env.OPENCODE_ALLOW_GUI_TESTS !== '1') {
+    log('skipped: GUI integration tests are opt-in — set OPENCODE_ALLOW_GUI_TESTS=1 to run them');
+    return { ok: true };
+  }
+
   try {
     // A. extension host self-test: activation starts the suite (see
     // src/integrationRunner.ts) and VS Code quits when the report is written.
