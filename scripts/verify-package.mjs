@@ -87,14 +87,17 @@ function main() {
     process.exit(2);
   }
 
+  // Windows ships bsdtar (which reads ZIP), but its GitHub runner does not ship unzip.
+  const windows = process.platform === 'win32';
+  const archiveTool = windows ? 'tar.exe' : 'unzip';
   let listing;
   try {
-    listing = execFileSync('unzip', ['-Z1', target], { encoding: 'utf8', maxBuffer: 32 * 1024 * 1024 })
+    listing = execFileSync(archiveTool, [windows ? '-tf' : '-Z1', resolve(target)], { encoding: 'utf8', maxBuffer: 32 * 1024 * 1024 })
       .split('\n')
       .map((line) => line.trim())
       .filter(Boolean);
   } catch (error) {
-    console.error(`verify-package: cannot read ${target} (is \`unzip\` installed?) — ${error.message}`);
+    console.error(`verify-package: cannot read ${target} (is ${archiveTool} installed?) — ${error.message}`);
     process.exit(2);
   }
 
@@ -122,7 +125,8 @@ function main() {
   let extracted;
   try {
     extracted = mkdtempSync(join(tmpdir(), 'vsix-verify-'));
-    execFileSync('unzip', ['-q', target, '-d', extracted], { stdio: 'ignore' });
+    const args = windows ? ['-xf', resolve(target), '-C', extracted] : ['-q', resolve(target), '-d', extracted];
+    execFileSync(archiveTool, args, { stdio: 'ignore' });
     const payload = join(extracted, 'extension');
     if (existsSync(payload)) {
       const manifest = JSON.parse(readFileSync(join(payload, 'package.json'), 'utf8'));

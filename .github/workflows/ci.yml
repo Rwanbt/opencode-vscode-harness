@@ -61,10 +61,8 @@ jobs:
       - name: Package
         run: pnpm exec vsce package --no-dependencies --allow-missing-repository --out opencode-harness.vsix
 
-      # `unzip` is used by scripts/verify-package.mjs; Windows runners have it
-      # via Git for Windows, macOS and Linux ship it.
+      # The verifier uses the native ZIP reader on each runner.
       - name: Verify packaged payload
-        shell: bash
         run: node scripts/verify-package.mjs opencode-harness.vsix
 
       - name: Upload package
