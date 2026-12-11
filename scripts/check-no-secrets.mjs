@@ -285,11 +285,8 @@ function scanWorkingTree() {
  * audit documents) so the CI job and the audit agree.
  */
 function scanHistory(range) {
-  const args = ['log', '-p', '--all', '--no-color', '--no-ext-diff', '--unified=0', '--format=__COMMIT__%H %s'];
-  if (range) {
-    args.splice(1, 1, range);
-    args.splice(2, 0, '--all');
-  }
+  if (range?.startsWith('-')) throw new Error('Expected a Git revision range, not an option.');
+  const args = ['log', '-p', '--no-color', '--no-ext-diff', '--unified=0', '--format=__COMMIT__%H %s', range ?? '--all', '--'];
   const output = execFileSync('git', args, {
     cwd: repoRoot,
     encoding: 'utf8',

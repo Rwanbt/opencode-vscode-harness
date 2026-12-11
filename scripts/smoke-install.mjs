@@ -107,9 +107,10 @@ try {
   const logs = first.lines;
   if (process.env.SMOKE_DEBUG) console.error(`probe: launch1 lines=${logs.length} ok=${first.ok}`);
   const rejected = logs.filter((line) => /\[error\]/i.test(line) && /opencode/i.test(line));
-  if (rejected.length) {
-    console.error('smoke-install: VS Code rejected the extension\n' + rejected.slice(0, 10).join('\n'));
-    process.exit(1);
+  if (!first.ok || rejected.length) {
+    throw new Error(rejected.length
+      ? 'smoke-install: VS Code rejected the extension\n' + rejected.slice(0, 10).join('\n')
+      : 'smoke-install: timed out waiting for the extension host');
   }
   console.log('smoke-install: manifest accepted, no activation error');
 
