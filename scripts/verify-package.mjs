@@ -7,7 +7,7 @@
  *   extension/package.json
  *   extension/readme.md            (or README.md)
  *   extension/LICENSE              (+ optional LICENSE.txt)
- *   extension/CHANGELOG.md         (optional)
+ *   extension/changelog.md         (or CHANGELOG.md — `vsce` lowercases it)
  *   extension/dist/**              (built extension + webview assets)
  *   extension/media/**             (icon, css)
  *   extension/docs/<ALLOWED_DOCS>  (user-facing reference only)
@@ -42,10 +42,9 @@ const ALLOWED_DOCS = new Set([
 const ALLOWED_ROOT = new Set([
   'package.json',
   'readme.md',
-  'README.md',
-  'LICENSE',
-  'LICENSE.txt',
-  'CHANGELOG.md',
+  'license',
+  'license.txt',
+  'changelog.md',
 ]);
 
 /**
@@ -54,7 +53,9 @@ const ALLOWED_ROOT = new Set([
  */
 function violation(path) {
   const normalised = path.split(sep).join('/');
-  if (ALLOWED_ROOT.has(normalised)) return undefined;
+  // `vsce` lowercases the root documents (README.md → readme.md,
+  // CHANGELOG.md → changelog.md), so the allow-list is case-insensitive there.
+  if (ALLOWED_ROOT.has(normalised.toLowerCase())) return undefined;
   if (normalised.startsWith('dist/')) {
     if (/\.(?:map|ts|tsx)$/.test(normalised)) return 'source or sourcemap in dist/';
     return undefined;
