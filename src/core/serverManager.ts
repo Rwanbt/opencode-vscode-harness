@@ -16,6 +16,7 @@ import {
 } from '../core/desktopDiscovery';
 import { OpenCodeClient, ServerInfo } from '../core/opencodeClient';
 import { findServiceByPort, listeningPortOf, portFromArgs, spawnDirectory } from '../core/processScan';
+import { parseServerBanner } from '../core/serverBanner';
 import { expandPath } from '../core/paths';
 
 /** stdout/stderr are piped; stdin is ignored. */
@@ -438,8 +439,9 @@ export class ServerManager {
 }
 
 /**
- * Waits for either the legacy banner (url + password) or a listening socket.
- * Returns `undefined` after `STARTUP_TIMEOUT_MS` or if the process dies.
+ * Waits for the server banner (URL, plus the password when the build publishes
+ * one) or for a listening socket. Returns `undefined` after
+ * `STARTUP_TIMEOUT_MS` or if the process dies.
  */
 export async function waitForBanner(
   child: ServerProcess,
@@ -484,10 +486,9 @@ export async function waitForBanner(
       if (output.length > 50) {
         output.splice(0, output.length - 50);
       }
-      const urlMatch = /server listening on\s+(https?:\/\/\S+)/i.exec(buffer);
-      const passwordMatch = /server password\s+(\S+)/.exec(buffer);
-      if (urlMatch && passwordMatch) {
-        finish({ url: urlMatch[1].replace(/\/+$/, ''), password: passwordMatch[1] });
+      const banner = parseServerBanner(buffer, fallbackPassword);
+      if (banner) {
+        finish(banner);
       }
     };
     child.stdout?.on('data', handle);
