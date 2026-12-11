@@ -1,3 +1,5 @@
+import { isAbsolute, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { AgentInfo, FileEntry, PromptAgentAttachment, PromptFileAttachment } from './types';
 
 /**
@@ -59,8 +61,12 @@ export function findMention(text: string, part: PickedPart): { start: number; en
 
 /** Resolves a picked path to an absolute `file:` URL the server can read. */
 export function fileURL(pathOrUri: string, directory: string): string {
-  if (/^[a-z][a-z0-9+.-]*:/i.test(pathOrUri)) {
+  const windowsAbsolute = process.platform === 'win32' && isAbsolute(pathOrUri) && !pathOrUri.startsWith('/');
+  if (!windowsAbsolute && /^[a-z][a-z0-9+.-]*:/i.test(pathOrUri)) {
     return pathOrUri;
+  }
+  if (windowsAbsolute || (process.platform === 'win32' && !pathOrUri.startsWith('/') && isAbsolute(directory) && !directory.startsWith('/'))) {
+    return pathToFileURL(resolve(directory, pathOrUri)).href;
   }
   const absolute = pathOrUri.startsWith('/') ? pathOrUri : `${directory.replace(/\/+$/, '')}/${pathOrUri}`;
   const encoded = absolute

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it, beforeEach, afterEach } from 'node:test';
 import { OpenCodeClient } from './opencodeClient';
@@ -79,7 +79,10 @@ describe('ProvidersService — index file', () => {
   it('writes the index with owner-only permissions and round-trips it', () => {
     const path = join(directory, 'nested', 'credentials.json');
     writeCredentialIndex({ byIntegration: { openai: [{ id: 'cred_1', label: 'Work' }] }, updated: 1 }, path);
-    assert.equal(statSync(path).mode & 0o777, 0o600);
+    // Windows does not expose POSIX owner/group permission bits.
+    if (process.platform !== 'win32') {
+      assert.equal(statSync(path).mode & 0o777, 0o600);
+    }
     assert.deepEqual(readCredentialIndex(path).byIntegration.openai, [{ id: 'cred_1', label: 'Work' }]);
   });
 
@@ -92,8 +95,9 @@ describe('ProvidersService — index file', () => {
   });
 
   it('defaults to ~/.local/share/opencode-harness/credentials.json', () => {
-    assert.match(credentialIndexPath({ XDG_DATA_HOME: '/data' }), /^\/data\/opencode-harness\/credentials\.json$/);
-    assert.match(credentialIndexPath({}), /opencode-harness\/credentials\.json$/);
+    const dataHome = join(directory, 'data');
+    assert.equal(credentialIndexPath({ XDG_DATA_HOME: dataHome }), join(dataHome, 'opencode-harness', 'credentials.json'));
+    assert.equal(credentialIndexPath({}), join(homedir(), '.local', 'share', 'opencode-harness', 'credentials.json'));
   });
 });
 

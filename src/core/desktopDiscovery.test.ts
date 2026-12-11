@@ -63,12 +63,16 @@ describe('service.json parsing', () => {
   });
 
   it('honours XDG_STATE_HOME', () => {
-    assert.equal(serviceStatePath({ XDG_STATE_HOME: '/custom/state' } as NodeJS.ProcessEnv), '/custom/state/opencode/service.json');
+    const stateHome = join(tmpdir(), 'custom', 'state');
+    assert.equal(serviceStatePath({ XDG_STATE_HOME: stateHome }), join(stateHome, 'opencode', 'service.json'));
   });
 
   it('prefers the CLI state file, then the desktop userData registration', () => {
-    const env = { XDG_STATE_HOME: '/custom/state', XDG_CONFIG_HOME: '/custom/config' } as NodeJS.ProcessEnv;
-    assert.deepEqual(serviceStateCandidates(env), ['/custom/state/opencode/service.json', '/custom/config/ai.opencode.desktop/service.json']);
+    const env = { XDG_STATE_HOME: join(tmpdir(), 'custom', 'state'), XDG_CONFIG_HOME: join(tmpdir(), 'custom', 'config') };
+    assert.deepEqual(serviceStateCandidates(env), [
+      join(env.XDG_STATE_HOME, 'opencode', 'service.json'),
+      join(env.XDG_CONFIG_HOME, 'ai.opencode.desktop', 'service.json'),
+    ]);
   });
 
   it('falls back to the desktop registration when the state file is missing', () => {
@@ -88,8 +92,8 @@ describe('service.json parsing', () => {
 
 describe('service configuration (~/.config/opencode/service.json)', () => {
   it('is a different file from the registration', () => {
-    const env = { XDG_STATE_HOME: '/s', XDG_CONFIG_HOME: '/c' } as NodeJS.ProcessEnv;
-    assert.equal(serviceConfigPath(env), '/c/opencode/service.json');
+    const env = { XDG_STATE_HOME: join(tmpdir(), 'state'), XDG_CONFIG_HOME: join(tmpdir(), 'config') };
+    assert.equal(serviceConfigPath(env), join(env.XDG_CONFIG_HOME, 'opencode', 'service.json'));
     assert.notEqual(serviceConfigPath(env), serviceStatePath(env));
   });
 
@@ -153,7 +157,7 @@ describe('desktop CLI discovery', () => {
       installs.map((install) => install.version),
       ['2.10.0', '2.4.6', '2.4.5'],
     );
-    assert.match(installs[0].cliPath, /2\.10\.0-x64\/opencode-cli$/);
+    assert.equal(installs[0].cliPath, join(root, 'cli', '2.10.0-x64', 'opencode-cli'));
   });
 
   it('returns an empty list when the app is not installed', () => {

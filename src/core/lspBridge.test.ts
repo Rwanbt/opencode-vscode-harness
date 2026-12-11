@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, parse, sep } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { after, before, describe, it } from 'node:test';
 
 import {
@@ -21,27 +22,30 @@ import {
   type RawDiagnostic,
 } from './lspBridge';
 
-const ROOT = '/work/project';
+const FS_ROOT = parse(tmpdir()).root;
+const ROOT = join(FS_ROOT, 'work', 'project');
 
 describe('resolveInsideWorkspace — workspace-relative paths, no escape', () => {
   it('resolves relative, absolute and file: paths inside the root', () => {
-    assert.equal(resolveInsideWorkspace(ROOT, 'src/a.ts'), '/work/project/src/a.ts');
-    assert.equal(resolveInsideWorkspace(ROOT, './src/a.ts'), '/work/project/src/a.ts');
-    assert.equal(resolveInsideWorkspace(ROOT, '/work/project/src/a.ts'), '/work/project/src/a.ts');
-    assert.equal(resolveInsideWorkspace(ROOT, 'file:///work/project/src/a.ts'), '/work/project/src/a.ts');
-    assert.equal(resolveInsideWorkspace(ROOT, 'file:///work/project/src/a.ts#L12'), '/work/project/src/a.ts');
-    assert.equal(resolveInsideWorkspace(ROOT, 'src/a.ts:12'), '/work/project/src/a.ts:12');
+    const file = join(ROOT, 'src', 'a.ts');
+    const uri = pathToFileURL(file).href;
+    assert.equal(resolveInsideWorkspace(ROOT, 'src/a.ts'), file);
+    assert.equal(resolveInsideWorkspace(ROOT, './src/a.ts'), file);
+    assert.equal(resolveInsideWorkspace(ROOT, file), file);
+    assert.equal(resolveInsideWorkspace(ROOT, uri), file);
+    assert.equal(resolveInsideWorkspace(ROOT, `${uri}#L12`), file);
+    assert.equal(resolveInsideWorkspace(ROOT, 'src/a.ts:12'), `${file}:12`);
   });
 
   it('refuses anything that is not inside the root', () => {
     for (const path of [
       '../secret.ts',
       'src/../../secret.ts',
-      '/etc/passwd',
+      join(FS_ROOT, 'outside', 'a.ts'),
       '~/secret.ts',
       '',
       '   ',
-      '/work/project',
+      ROOT,
       '..',
       'https://example.com/a.ts',
       'vscode://file/work/project/a.ts',
@@ -54,9 +58,9 @@ describe('resolveInsideWorkspace — workspace-relative paths, no escape', () =>
   });
 
   it('accepts a sibling whose name only shares a prefix', () => {
-    assert.equal(resolveInsideWorkspace(ROOT, 'project-other/a.ts'), '/work/project/project-other/a.ts');
-    assert.equal(isInside(ROOT, '/work/project-other/a.ts'), false);
-    assert.equal(isInside(ROOT, '/work/project/a.ts'), true);
+    assert.equal(resolveInsideWorkspace(ROOT, 'project-other/a.ts'), join(ROOT, 'project-other', 'a.ts'));
+    assert.equal(isInside(ROOT, join(ROOT, '..', 'project-other', 'a.ts')), false);
+    assert.equal(isInside(ROOT, join(ROOT, 'a.ts')), true);
   });
 
   it('decodes file URIs and tolerates malformed escapes', () => {
@@ -67,10 +71,10 @@ describe('resolveInsideWorkspace — workspace-relative paths, no escape', () =>
   });
 
   it('normalises trailing separators (the filesystem root keeps its separator)', () => {
-    assert.equal(normalizePath('/work/project/'), '/work/project');
-    assert.equal(normalizePath('/work/project///'), '/work/project');
-    assert.equal(normalizePath('/work/project'), '/work/project');
-    assert.equal(normalizePath('/'), '/');
+    assert.equal(normalizePath(`${ROOT}${sep}`), ROOT);
+    assert.equal(normalizePath(`${ROOT}///`), ROOT);
+    assert.equal(normalizePath(ROOT), ROOT);
+    assert.equal(normalizePath(FS_ROOT), FS_ROOT);
   });
 
   it('clamps positions and rejects negatives/NaN', () => {

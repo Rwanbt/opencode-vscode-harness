@@ -1,4 +1,5 @@
 import { statSync } from 'node:fs';
+import { isAbsolute, join } from 'node:path';
 import { CatalogReadiness } from './catalog';
 import type { PickedPart } from './mentions';
 import { OpenCodeClient } from './opencodeClient';
@@ -99,10 +100,10 @@ export function attachmentsFromText(text: string, agents: readonly AgentInfo[], 
       parts.push({ kind: 'agent', value: agent.id, label: `@${agent.id}`, mention: { start, end } });
       continue;
     }
-    const absolute = token.startsWith('/') ? token : `${directory.replace(/\/+$/, '')}/${token}`;
+    const absolute = isAbsolute(token);
     try {
-      if (statSync(absolute).isFile()) {
-        parts.push({ kind: 'file', value: token.startsWith('/') ? absolute : token, label: token.replace(/^\//, ''), mention: { start, end } });
+      if (statSync(absolute ? token : join(directory, token)).isFile()) {
+        parts.push({ kind: 'file', value: token, label: token.replace(/^\//, ''), mention: { start, end } });
       }
     } catch {
       // Not a file: the model still sees the literal @token.

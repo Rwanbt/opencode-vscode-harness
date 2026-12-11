@@ -1,13 +1,14 @@
 import assert from 'node:assert/strict';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { describe, it } from 'node:test';
 import { findServiceByPort, listeningPortOf, portFromArgs, spawnDirectory } from './processScan';
 
 describe('server manager helpers', () => {
   it('uses a directory we own for spawned servers, never the workspace', () => {
-    const directory = spawnDirectory({ XDG_DATA_HOME: '/data', HOME: '/home/me' } as NodeJS.ProcessEnv);
-    assert.equal(directory, '/data/opencode-harness/server');
-    assert.equal(spawnDirectory({ HOME: '/home/me' } as NodeJS.ProcessEnv), '/home/me/.local/share/opencode-harness/server');
-    assert.ok(!directory.includes('/mnt/'), 'the workspace must not leak into the server cwd');
+    const env = { XDG_DATA_HOME: join(tmpdir(), 'data'), HOME: join(tmpdir(), 'home') };
+    assert.equal(spawnDirectory(env), join(env.XDG_DATA_HOME, 'opencode-harness', 'server'));
+    assert.equal(spawnDirectory({ HOME: env.HOME }), join(env.HOME, '.local', 'share', 'opencode-harness', 'server'));
   });
 
   it('reads --port out of a serve argv', () => {

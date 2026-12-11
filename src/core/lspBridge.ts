@@ -19,7 +19,7 @@
  * - no polling: diagnostics are read once per request, from the cache VS Code already keeps;
  * - `file:` URIs from a block are accepted only when they are *inside* the root.
  */
-import { isAbsolute, normalize, resolve, sep } from 'node:path';
+import { isAbsolute, normalize, parse, resolve, sep } from 'node:path';
 
 /** Cap on the diagnostics one file may report. */
 export const MAX_DIAGNOSTICS_PER_FILE = 50;
@@ -80,7 +80,7 @@ export function resolveInsideWorkspace(root: string, input: string | undefined):
   }
   const boundary = normalizePath(resolve(root));
   let candidate: string;
-  if (/^[a-z][a-z0-9+.-]*:/i.test(raw)) {
+  if (!isAbsolute(raw) && /^[a-z][a-z0-9+.-]*:/i.test(raw)) {
     // Only `file:` URIs are files we may open; anything else (`http:`, `vscode:`, `untitled:`) is refused.
     if (!/^file:/i.test(raw)) {
       return undefined;
@@ -118,10 +118,12 @@ export function fileUriToPath(uri: string): string | undefined {
   if (path === '' || path === '/') {
     return undefined;
   }
+  // A Windows file URI prefixes the drive letter with a URL separator.
+  const localPath = process.platform === 'win32' && /^\/[a-z]:\//i.test(path) ? path.slice(1) : path;
   try {
-    return decodeURIComponent(path);
+    return decodeURIComponent(localPath);
   } catch {
-    return path;
+    return localPath;
   }
 }
 
@@ -131,10 +133,12 @@ function stripFragment(value: string): string {
   return cut === -1 ? value : value.slice(0, cut);
 }
 
-/** `/`-separated, no trailing slash (a Windows drive keeps its letter). */
+/** Native separators, with no trailing separator except on a filesystem root. */
 export function normalizePath(value: string): string {
-  const normalised = normalize(value).replace(/[\\/]+$/, '');
-  return normalised === '' ? sep : normalised;
+  const normalised = normalize(value);
+  const root = parse(normalised).root;
+  const trimmed = normalised.replace(/[\\/]+$/, '');
+  return trimmed.length < root.length ? root : trimmed;
 }
 
 /** True when `candidate` is `root` or below it; both are already normalised. */

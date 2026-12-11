@@ -1,6 +1,11 @@
 import assert from 'node:assert/strict';
-import { describe, it } from 'node:test';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { after, before, describe, it } from 'node:test';
 import { attachmentsFromText, parsePermissionEvent, permissionTitle } from './viewHost';
+import { buildAttachments } from './mentions';
 import { AgentInfo } from './types';
 
 describe('permissions: permission.asked events', () => {
@@ -58,13 +63,21 @@ describe('mentions: recovering @tokens from the typed text', () => {
     { id: 'compaction', name: 'Compaction', hidden: true },
   ];
 
+  let directory: string;
+  before(() => {
+    directory = mkdtempSync(join(tmpdir(), 'oc-mentions-'));
+    writeFileSync(join(directory, 'package.json'), '{}');
+  });
+  after(() => {
+    rmSync(directory, { recursive: true, force: true });
+  });
+
   it('recovers a typed @agent', () => {
     const parts = attachmentsFromText('@explore list the files', agents, '/w');
     assert.deepEqual(parts, [{ kind: 'agent', value: 'explore', label: '@explore', mention: { start: 0, end: 8 } }]);
   });
 
   it('recovers a typed @file that exists', () => {
-    const directory = '/mnt/stockage/App/opencode-vscode-harness';
     const parts = attachmentsFromText('look at @package.json, please', agents, directory);
     assert.equal(parts.length, 1);
     assert.equal(parts[0].kind, 'file');
@@ -73,8 +86,11 @@ describe('mentions: recovering @tokens from the typed text', () => {
   });
 
   it('recovers an @absolute path', () => {
-    const parts = attachmentsFromText('@/etc/hostname', agents, '/w');
-    assert.deepEqual(parts[0], { kind: 'file', value: '/etc/hostname', label: 'etc/hostname', mention: { start: 0, end: 14 } });
+    const path = join(directory, 'package.json');
+    const text = `@${path}`;
+    const parts = attachmentsFromText(text, agents, join(directory, 'other'));
+    assert.deepEqual(parts, [{ kind: 'file', value: path, label: path.replace(/^\//, ''), mention: { start: 0, end: text.length } }]);
+    assert.equal(buildAttachments(parts, text, directory).files[0].uri, pathToFileURL(path).href);
   });
 
   it('leaves unknown tokens alone and skips hidden agents', () => {
