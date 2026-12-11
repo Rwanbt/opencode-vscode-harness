@@ -2,7 +2,7 @@
   "name": "opencode-harness",
   "displayName": "OpenCode V2",
   "description": "OpenCode V2 agent harness in VS Code: right-side chat sidebar, Copilot Chat participant and (experimental) agent-session integration, backed by the OpenCode Desktop v2 server.",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "packageManager": "pnpm@11.7.0",
   "publisher": "rwanbt",
   "license": "MIT",
