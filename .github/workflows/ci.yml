@@ -141,6 +141,8 @@ jobs:
           OPENCODE_ALLOW_GUI_TESTS: '1'
         run: |
           VSCODE_BIN=$(node -e 'require("@vscode/test-electron").downloadAndUnzipVSCode("1.150.0").then(console.log).catch(e => { console.error(e); process.exitCode = 1; })' | tail -n 1)
+          # Use the CLI wrapper for installation; the raw Electron binary starts Chromium instead.
+          VSCODE_BIN="$(dirname "$VSCODE_BIN")/bin/code"
           test -x "$VSCODE_BIN"
           export VSCODE_BIN
           xvfb-run -a node scripts/smoke-install.mjs "$PWD/opencode-harness.vsix"
