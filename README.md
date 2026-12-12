@@ -23,6 +23,16 @@ CI builds, tests, and checks the package on Linux, macOS, and Windows. It also c
 
 You can also install from a terminal: `code --install-extension ./opencode-harness-0.1.2.vsix`. For a newer release, substitute the name of the file you downloaded.
 
+## Screenshots
+
+All screenshots show a demo workspace with fictional data. The example QR code cannot connect to a real server.
+
+![OpenCode V2 chat next to a TypeScript file in VS Code](docs/screenshots/1-chat.png)
+
+| Subscription quotas | Context inspector | Mobile pairing |
+| :---: | :---: | :---: |
+| ![Quota panel with fictional subscription usage](docs/screenshots/2-quotas.png) | ![Context panel with a stacked usage bar and an expanded system prompt](docs/screenshots/3-context.png) | ![Mobile pairing panel with a non-functional demo QR code](docs/screenshots/4-mobile.png) |
+
 ## Features
 
 | Area | What you can do |

@@ -23,6 +23,16 @@ La CI compile, teste et vérifie le paquet sur Linux, macOS et Windows. Sous Lin
 
 Vous pouvez aussi installer le paquet depuis un terminal : `code --install-extension ./opencode-harness-0.1.2.vsix`. Pour une autre version, remplacez le nom par celui du fichier téléchargé.
 
+## Captures d’écran
+
+Toutes les captures montrent un espace de travail de démonstration avec des données fictives. Le QR code d’exemple ne permet pas de se connecter à un serveur réel.
+
+![Chat OpenCode V2 à côté d’un fichier TypeScript dans VS Code](docs/screenshots/1-chat.png)
+
+| Quotas d’abonnement | Inspecteur de contexte | Appairage mobile |
+| :---: | :---: | :---: |
+| ![Panneau des quotas avec des données d’abonnement fictives](docs/screenshots/2-quotas.png) | ![Panneau de contexte avec la barre cumulée et le prompt système déplié](docs/screenshots/3-context.png) | ![Panneau d’appairage mobile avec un QR code de démonstration non fonctionnel](docs/screenshots/4-mobile.png) |
+
 ## Fonctionnalités
 
 | Domaine | Possibilités |
